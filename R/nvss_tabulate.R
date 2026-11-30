@@ -1,10 +1,12 @@
 #' Read, clean, and tabulate NVSS mortality files (1989 onwards)
 #'
 #' Reads fixed-width NVSS All-County mortality microdata files (1989 onwards),
-#' filters to US residents (50 states + DC by default), cleans selected
-#' demographic, geographic, and cause-of-death variables (ICD-9 for 1989-1998;
-#' ICD-10 for 1999+), optionally harmonizes longitudinal county FIPS boundaries,
-#' reports missingness, optionally performs sequential proportional
+#' filters to US residents (50 states + DC by default), optionally restricts to
+#' deaths matching a user-specified set of ICD-9 and/or ICD-10 codes (underlying
+#' cause only or any mention including Record-Axis contributing causes), cleans
+#' selected demographic, geographic, and cause-of-death variables (ICD-9 for
+#' 1989-1998; ICD-10 for 1999+), optionally harmonizes longitudinal county FIPS
+#' boundaries, reports missingness, optionally performs sequential proportional
 #' redistribution of missing values with fallback, and saves one CSV file per year.
 #'
 #' @param data_dir Path to the base directory containing NVSS data files.
@@ -34,6 +36,20 @@
 #'   zero-death cells for all combinations of observed levels. Defaults to \code{FALSE}.
 #' @param geo_filter Character scalar: \code{"residence"} (default, 50 US states
 #'   + DC residents), \code{"occurrence"}, or \code{"both"}.
+#' @param icd9_codes Optional character vector of ICD-9 codes/prefixes (3- or
+#'   4-digit, with or without dots) used to filter deaths in 1989-1998. Use a
+#'   leading \code{"E"} for external causes (e.g., \code{"E900"}, \code{"E901.0"})
+#'   and plain digits (or optional leading \code{"N"}) for diseases and
+#'   Nature-of-Injury codes (e.g., \code{"992"}, \code{"991.6"}). Required if any
+#'   requested year is \code{<= 1998} and \code{icd10_codes} is provided.
+#' @param icd10_codes Optional character vector of ICD-10 codes/prefixes (3- or
+#'   4-character, with or without dots; e.g., \code{"X30"}, \code{"T67"},
+#'   \code{"T67.0"}) used to filter deaths in 1999+. Required if any requested
+#'   year is \code{>= 1999} and \code{icd9_codes} is provided.
+#' @param icd_source Character scalar controlling which cause-of-death fields
+#'   are searched when \code{icd9_codes} or \code{icd10_codes} is provided:
+#'   \code{"underlying"} (default, underlying cause only) or \code{"any"}
+#'   (underlying cause plus all 20 Record-Axis multiple-cause fields).
 #' @param output_dir Optional directory path where annual CSV files will be saved.
 #' @param output_pattern Character glue pattern for annual output filenames inside
 #'   \code{output_dir}. Defaults to \code{"nvss_deaths_{year}.csv"}.
@@ -59,6 +75,9 @@ nvss_tabulate <- function(
     redistribute = TRUE,
     complete_grid = FALSE,
     geo_filter = c("residence", "occurrence", "both"),
+    icd9_codes = NULL,
+    icd10_codes = NULL,
+    icd_source = c("underlying", "any"),
     output_dir = NULL,
     output_pattern = "nvss_deaths_{year}.csv",
     file_pattern = file.path("mort{year}", "MULT{year}USAllCnty.txt"),
@@ -96,6 +115,62 @@ nvss_tabulate <- function(
   race_type   <- match.arg(race_type)
   race_groups <- match.arg(race_groups)
   geo_filter  <- match.arg(geo_filter)
+  icd_source  <- match.arg(icd_source)
+  
+  # --- Validate optional ICD inclusion filter ---
+  has_icd9  <- !is.null(icd9_codes)
+  has_icd10 <- !is.null(icd10_codes)
+  has_icd_filter <- has_icd9 || has_icd10
+  
+  icd9_spec  <- NULL
+  icd10_spec <- NULL
+  
+  if (has_icd_filter) {
+    needs_icd9  <- any(years <= 1998L)
+    needs_icd10 <- any(years >= 1999L)
+    
+    if (needs_icd9 && !has_icd9) {
+      stop(
+        "'years' includes pre-1999 (ICD-9) data and an ICD filter was supplied, ",
+        "but 'icd9_codes' is NULL. Provide both 'icd9_codes' and 'icd10_codes' ",
+        "when filtering across the 1998/1999 transition.",
+        call. = FALSE
+      )
+    }
+    if (needs_icd10 && !has_icd10) {
+      stop(
+        "'years' includes 1999+ (ICD-10) data and an ICD filter was supplied, ",
+        "but 'icd10_codes' is NULL. Provide both 'icd9_codes' and 'icd10_codes' ",
+        "when filtering across the 1998/1999 transition.",
+        call. = FALSE
+      )
+    }
+    
+    if (has_icd9) {
+      icd9_spec <- normalize_icd_filter(icd9_codes, revision = "icd9")
+      if (!needs_icd9) {
+        message("Note: 'icd9_codes' provided, but all requested years are >= 1999 (ICD-10); 'icd9_codes' will not be used.")
+      } else if (icd_source == "underlying") {
+        n3_vec <- suppressWarnings(as.integer(substr(icd9_spec$all, 1L, 3L)))
+        all_noi_only <- all(!startsWith(icd9_spec$all, "E") & !is.na(n3_vec) & n3_vec %between% c(800L, 999L))
+        if (all_noi_only) {
+          warning(
+            "All codes in 'icd9_codes' are in 800-999 without a leading 'E' (Nature-of-Injury codes), ",
+            "which never appear as underlying causes in ICD-9 mortality data. ",
+            "Use a leading 'E' for external causes (e.g., 'E900', 'E901') or set icd_source = 'any'.",
+            call. = FALSE
+          )
+        }
+      }
+    }
+    
+    if (has_icd10) {
+      icd10_spec <- normalize_icd_filter(icd10_codes, revision = "icd10")
+      if (!needs_icd10) {
+        message("Note: 'icd10_codes' provided, but all requested years are <= 1998 (ICD-9); 'icd10_codes' will not be used.")
+      }
+    }
+  }
   
   # --- Upfront harmonization warnings ---
   if ("race_eth" %in% vars) {
@@ -131,7 +206,7 @@ nvss_tabulate <- function(
     }
   }
   
-  if ("cod" %in% vars && any(years <= 1998L) && any(years >= 1999L)) {
+  if (("cod" %in% vars || has_icd_filter) && any(years <= 1998L) && any(years >= 1999L)) {
     message(
       "Note: Requested years span the 1998/1999 ICD-9 to ICD-10 transition. ",
       "ICD-9 rules are applied for <=1998 and ICD-10 rules for >=1999; consider ",
@@ -156,7 +231,8 @@ nvss_tabulate <- function(
     
     dt <- read_nvss_year(
       file = file_path, year = yr, vars = vars,
-      geo_filter = geo_filter, race_groups = race_groups
+      geo_filter = geo_filter, race_groups = race_groups,
+      has_icd_filter = has_icd_filter, icd_source = icd_source
     )
     
     # Normalize 2-digit data year in 1989-1995 files (e.g., 89 -> 1989)
@@ -232,6 +308,36 @@ nvss_tabulate <- function(
       geo_filter,
       format(n_filtered, big.mark = ",")
     ))
+    
+    # --- Optional ICD cause-of-death inclusion filter ---
+    if (has_icd_filter) {
+      if (yr <= 1998L) {
+        keep_icd <- match_icd_codes(
+          dt, icd_spec = icd9_spec, revision = "icd9", icd_source = icd_source
+        )
+      } else {
+        keep_icd <- match_icd_codes(
+          dt, icd_spec = icd10_spec, revision = "icd10", icd_source = icd_source
+        )
+      }
+      dt <- dt[keep_icd]
+      
+      # Drop Record-Axis columns immediately after filtering
+      ra_drop <- intersect(
+        names(dt),
+        c(sprintf("ra_%02d", 1:20), sprintf("ra_noi_%02d", 1:20))
+      )
+      if (length(ra_drop) > 0L) {
+        dt[, (ra_drop) := NULL]
+      }
+      
+      n_filtered <- nrow(dt)
+      message(sprintf(
+        "Kept after ICD filter (icd_source = '%s'): %s",
+        icd_source,
+        format(n_filtered, big.mark = ",")
+      ))
+    }
     
     # --- Clean requested variables ---
     tab_vars <- c("year")
@@ -379,6 +485,8 @@ nvss_tabulate <- function(
 #' Expand observed table to full Cartesian grid (preserving observed state-county pairs)
 #' @keywords internal
 expand_table_grid <- function(tbl, tab_vars, age_levels = NULL) {
+  if (nrow(tbl) == 0L) return(tbl)
+  
   has_geo_pair <- all(c("state_FIPS", "county_FIPS") %in% tab_vars)
   non_geo_vars <- if (has_geo_pair) setdiff(tab_vars, c("state_FIPS", "county_FIPS")) else tab_vars
   

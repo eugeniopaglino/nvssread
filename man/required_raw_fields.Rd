@@ -8,7 +8,9 @@ required_raw_fields(
   vars,
   year,
   geo_filter = "residence",
-  race_groups = "detailed"
+  race_groups = "detailed",
+  has_icd_filter = FALSE,
+  icd_source = "underlying"
 )
 }
 \description{

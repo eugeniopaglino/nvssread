@@ -529,3 +529,179 @@ clean_cod <- function(ucod, year = 2003L) {
     clean_cod_icd10(ucod)
   }
 }
+
+#' Validate and normalize user-supplied ICD-9 or ICD-10 filter codes
+#'
+#' Splits normalized codes into 3-character category prefixes (\code{cat3}) and
+#' 4-character specific codes (\code{exact}). For ICD-9, preserves leading
+#' \code{"E"} on external causes (\code{E800}-\code{E999}) so they never collide
+#' with Nature-of-Injury codes (\code{800}-\code{999}) in Record-Axis fields,
+#' and accepts optional leading \code{"N"} on Nature-of-Injury codes.
+#'
+#' @keywords internal
+normalize_icd_filter <- function(codes, revision = c("icd9", "icd10")) {
+  revision <- match.arg(revision)
+  arg_name <- paste0(revision, "_codes")
+  
+  if (!is.character(codes) || length(codes) == 0L) {
+    stop(sprintf("'%s' must be a non-empty character vector.", arg_name), call. = FALSE)
+  }
+  
+  raw <- trimws(codes)
+  if (anyNA(raw) || any(raw == "")) {
+    stop(sprintf("'%s' cannot contain NA or empty strings.", arg_name), call. = FALSE)
+  }
+  
+  clean <- toupper(gsub("[.*]", "", raw))
+  
+  if (revision == "icd9") {
+    # Allow optional leading 'N' on Nature-of-Injury codes (e.g., "N992.0" -> "9920")
+    clean <- sub("^N(?=[89][0-9]{2,3}$)", "", clean, perl = TRUE)
+    
+    is_ext <- grepl("^E[89][0-9]{2,3}$", clean)
+    is_num <- grepl("^[0-9]{3,4}$", clean)
+    n3 <- suppressWarnings(as.integer(substr(sub("^E", "", clean), 1L, 3L)))
+    valid <- (is_ext | is_num) & !is.na(n3) & n3 >= 1L & n3 <= 999L
+    
+    if (any(!valid)) {
+      stop(
+        sprintf(
+          "Invalid ICD-9 code(s) in 'icd9_codes': %s. Expected 3- or 4-digit codes (e.g., '992', '991.6', 'E900', 'E901.0').",
+          paste(unique(codes[!valid]), collapse = ", ")
+        ),
+        call. = FALSE
+      )
+    }
+    
+    clean <- unique(clean)
+    is_cat3 <- grepl("^E?[0-9]{3}$", clean)
+    return(list(
+      all   = clean,
+      cat3  = clean[is_cat3],
+      exact = clean[!is_cat3]
+    ))
+  }
+  
+  # revision == "icd10"
+  valid <- grepl("^[A-Z][0-9]{2,3}$", clean)
+  if (any(!valid)) {
+    stop(
+      sprintf(
+        "Invalid ICD-10 code(s) in 'icd10_codes': %s. Expected 3- or 4-character codes (e.g., 'X30', 'T67', 'T67.0', 'U07.1').",
+        paste(unique(codes[!valid]), collapse = ", ")
+      ),
+      call. = FALSE
+    )
+  }
+  
+  clean <- unique(clean)
+  is_cat3 <- nchar(clean) == 3L
+  list(
+    all   = clean,
+    cat3  = clean[is_cat3],
+    exact = clean[!is_cat3]
+  )
+}
+
+#' Convert raw NVSS tape ICD codes to canonical matching form
+#'
+#' For ICD-9, restores the leading \code{"E"} on external causes (codes 800-999
+#' where \code{noi != "1"}, or any 800-999 code in \code{ucod} where
+#' \code{noi = NULL}).
+#'
+#' @keywords internal
+canonicalize_icd_tape <- function(vals, revision = c("icd9", "icd10"), noi = NULL) {
+  revision <- match.arg(revision)
+  x <- toupper(gsub("[.*]", "", trimws(vals)))
+  x[x == ""] <- NA_character_
+  
+  if (revision == "icd10") {
+    return(x)
+  }
+  
+  x_no_e <- sub("^E", "", x)
+  n3 <- suppressWarnings(as.integer(substr(x_no_e, 1L, 3L)))
+  in_800_999 <- !is.na(n3) & n3 >= 800L & n3 <= 999L
+  
+  is_noi <- if (is.null(noi)) {
+    rep(FALSE, length(x))
+  } else {
+    !is.na(noi) & trimws(noi) == "1"
+  }
+  
+  is_ext <- in_800_999 & !is_noi
+  out <- x_no_e
+  out[is_ext] <- paste0("E", x_no_e[is_ext])
+  out
+}
+
+#' Evaluate record-level ICD inclusion filter across ucod and (optionally) Record-Axis slots
+#' @keywords internal
+match_icd_codes <- function(dt, icd_spec, revision = c("icd9", "icd10"),
+                            icd_source = c("underlying", "any")) {
+  revision   <- match.arg(revision)
+  icd_source <- match.arg(icd_source)
+  
+  n <- nrow(dt)
+  if (n == 0L) return(logical(0L))
+  
+  has_cat3  <- length(icd_spec$cat3)  > 0L
+  has_exact <- length(icd_spec$exact) > 0L
+  
+  eval_vec <- function(vals, noi = NULL) {
+    canon <- canonicalize_icd_tape(vals, revision = revision, noi = noi)
+    hit <- rep(FALSE, length(canon))
+    if (has_exact) {
+      hit <- hit | (canon %chin% icd_spec$exact)
+    }
+    if (has_cat3) {
+      cat3_len <- if (revision == "icd9") {
+        data.table::fifelse(startsWith(canon, "E"), 4L, 3L, na = 3L)
+      } else {
+        3L
+      }
+      cat3_val <- substr(canon, 1L, cat3_len)
+      hit <- hit | (cat3_val %chin% icd_spec$cat3)
+    }
+    hit & !is.na(canon)
+  }
+  
+  keep <- rep(FALSE, n)
+  
+  # 1. Underlying cause of death
+  if ("ucod" %in% names(dt)) {
+    idx <- which(!is.na(dt$ucod))
+    if (length(idx) > 0L) {
+      keep[idx] <- eval_vec(dt$ucod[idx], noi = NULL)
+    }
+  }
+  
+  if (icd_source == "underlying") {
+    return(keep)
+  }
+  
+  # 2. Record-Axis multiple causes (ra_01 .. ra_20)
+  for (k in seq_len(20L)) {
+    ra_col <- sprintf("ra_%02d", k)
+    if (!(ra_col %in% names(dt))) next
+    
+    vals <- dt[[ra_col]]
+    idx <- which(!keep & !is.na(vals))
+    if (length(idx) == 0L) next
+    
+    noi_vals <- NULL
+    if (revision == "icd9") {
+      noi_col <- sprintf("ra_noi_%02d", k)
+      if (noi_col %in% names(dt)) {
+        noi_vals <- dt[[noi_col]][idx]
+      }
+    }
+    
+    matched <- eval_vec(vals[idx], noi = noi_vals)
+    if (any(matched)) {
+      keep[idx[matched]] <- TRUE
+    }
+  }
+  
+  keep
+}

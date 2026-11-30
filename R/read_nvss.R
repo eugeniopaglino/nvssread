@@ -4,17 +4,24 @@
 #' @param year Integer data year.
 #' @param vars Character vector of requested tabulation variables.
 #' @param geo_filter Geographic restriction ("residence", "occurrence", "both").
-#' @param race_groups Type of race group ("detailed", "wbh", "wb").
+#' @param race_groups Type of race group ("detailed", "wbh", "bw").
+#' @param has_icd_filter Logical. Whether an ICD inclusion filter is active.
+#' @param icd_source Character scalar ("underlying" or "any").
 #' @return A data.table of raw extracted fields.
 #' @keywords internal
-read_nvss_year <- function(file, year, vars, geo_filter = "residence", race_groups = "detailed") {
+read_nvss_year <- function(file, year, vars, geo_filter = "residence",
+                           race_groups = "detailed",
+                           has_icd_filter = FALSE,
+                           icd_source = "underlying") {
   if (!file.exists(file)) {
     stop(sprintf("NVSS file not found for year %d: %s", year, file), call. = FALSE)
   }
   
   layout <- get_nvss_layout(year)
   fields <- required_raw_fields(
-    vars = vars, year = year, geo_filter = geo_filter, race_groups = race_groups
+    vars = vars, year = year, geo_filter = geo_filter,
+    race_groups = race_groups, has_icd_filter = has_icd_filter,
+    icd_source = icd_source
   )
   spec <- layout[fields]
   

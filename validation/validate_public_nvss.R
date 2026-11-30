@@ -1,8 +1,10 @@
 # validation/validate_public_nvss.R
 # End-to-end validation of nvssread against public-use NCHS mortality files
 # and committed national CDC WONDER benchmark tables:
-#   1) age x sex x race_eth (1990, 2000, 2020, 2024)
-#   2) sex x cod            (1990, 2020)
+#   1) age x sex x race_eth           (1990, 2000, 2020, 2024)
+#   2) sex x cod                      (1990, 2020)
+#   3) state & unmasked county totals (1990, 2000)
+#   4) sex x ICD inclusion filter     (heat, cold, COVID-19; underlying & any)
 
 library(data.table)
 library(nvssread)
@@ -99,7 +101,7 @@ ensure_nchs_public_file <- function(year, cache_dir = CACHE_DIR) {
 }
 
 # ==============================================================================
-# 2. WONDER PARSERS (AGE x SEX x RACE_ETH, SEX x COD, AND COUNTY)
+# 2. WONDER PARSERS (AGE x SEX x RACE_ETH, COUNTY, AND SEX x ICD FILTER)
 # ==============================================================================
 map_wonder_age_to_abridged <- function(age_code, age_label) {
   code <- trimws(age_code)
@@ -201,19 +203,74 @@ read_wonder_county <- function(path) {
   ), by = .(state_FIPS, FIPS_code)]
 }
 
+read_wonder_year_icd <- function(path) {
+  dt <- fread(path, colClasses = "character", fill = TRUE, showProgress = FALSE)
+  setnames(dt, trimws(names(dt)))
+  if ("Notes" %in% names(dt)) dt <- dt[is.na(Notes) | trimws(Notes) == ""]
+  
+  year_col <- intersect(c("Year Code", "Year"), names(dt))
+  if (length(year_col) == 0L) {
+    stop(sprintf("No 'Year' or 'Year Code' column found in %s", path), call. = FALSE)
+  }
+  
+  dt[, year := suppressWarnings(as.integer(trimws(get(year_col[[1L]]))))]
+  dt <- dt[!is.na(year)]
+  
+  d_low <- tolower(trimws(dt$Deaths))
+  dt[, is_supp := d_low == "suppressed"]
+  dt[, wonder_deaths := suppressWarnings(as.numeric(gsub(",", "", trimws(Deaths))))]
+  dt[d_low %chin% c("missing", "not applicable"), wonder_deaths := 0]
+  dt[is_supp == TRUE, wonder_deaths := NA_real_]
+  
+  dt[, .(year, wonder_deaths, is_supp)]
+}
+
 # ==============================================================================
 # 3. RUN BENCHMARK COMPARISONS
 # ==============================================================================
 YEARS <- c(1990L, 2000L, 2020L, 2024L)
 all_failures <- list()
 
+icd_checks <- list(
+  list(
+    tag        = "heat_ucod",
+    icd9       = c("E900", "992"),
+    icd10      = c("X30", "T67"),
+    icd_source = "underlying"
+  ),
+  list(
+    tag        = "heat_any",
+    icd9       = c("E900", "992"),
+    icd10      = c("X30", "T67"),
+    icd_source = "any"
+  ),
+  list(
+    tag        = "cold_ucod",
+    icd9       = c("E901", "991"),
+    icd10      = c("X31", "T68", "T69"),
+    icd_source = "underlying"
+  ),
+  list(
+    tag        = "cold_any",
+    icd9       = c("E901", "991"),
+    icd10      = c("X31", "T68", "T69"),
+    icd_source = "any"
+  ),
+  list(
+    tag        = "covid_any",
+    icd9       = NULL,
+    icd10      = "U07.1",
+    icd_source = "any"
+  )
+)
+
 for (yr in YEARS) {
-  asr_file <- file.path(WONDER_DIR, sprintf("age_sex_race_%d.csv", yr))
-  cod_file <- file.path(WONDER_DIR, sprintf("sex_cod_%d.csv", yr))
+  asr_file      <- file.path(WONDER_DIR, sprintf("age_sex_race_%d.csv", yr))
+  cod_file      <- file.path(WONDER_DIR, sprintf("sex_cod_%d.csv", yr))
+  cty_file      <- file.path(WONDER_DIR, sprintf("county_%d.csv", yr))
+  has_icd_files <- length(Sys.glob(file.path(WONDER_DIR, sprintf("icd_*_%d.csv", yr)))) > 0L
   
-  cty_file <- file.path(WONDER_DIR, sprintf("county_%d.csv", yr))
-  
-  if (!file.exists(asr_file) && !file.exists(cod_file) && !file.exists(cty_file)) {
+  if (!file.exists(asr_file) && !file.exists(cod_file) && !file.exists(cty_file) && !has_icd_files) {
     message(sprintf("[%d] No WONDER benchmark CSVs found in %s; skipping.", yr, WONDER_DIR))
     next
   }
@@ -382,6 +439,50 @@ for (yr in YEARS) {
     }
   }
   
+  # --- Check 4: Annual totals by ICD inclusion filter (heat, cold, COVID-19) ---
+  for (chk in icd_checks) {
+    icd_file <- file.path(WONDER_DIR, sprintf("icd_%s_%d.csv", chk$tag, yr))
+    if (!file.exists(icd_file)) next
+    
+    message(sprintf("\n[%d] Checking ICD filter '%s' (%s) against %s ...",
+                    yr, chk$tag, chk$icd_source, basename(icd_file)))
+    
+    nvss_icd <- nvss_tabulate(
+      data_dir     = CACHE_DIR,
+      years        = yr,
+      vars         = character(0),
+      redistribute = FALSE,
+      geo_filter   = "residence",
+      icd9_codes   = if (yr <= 1998L) chk$icd9  else NULL,
+      icd10_codes  = if (yr >= 1999L) chk$icd10 else NULL,
+      icd_source   = chk$icd_source,
+      file_pattern = "public_mort_{year}.txt",
+      return_data  = TRUE
+    )[, .(nDx = sum(nDx)), by = .(year)]
+    
+    wonder_icd <- read_wonder_year_icd(icd_file)
+    
+    cmp_icd <- merge(wonder_icd, nvss_icd, by = "year", all = TRUE)
+    cmp_icd[is.na(is_supp), is_supp := FALSE]
+    cmp_icd[is.na(wonder_deaths) & !is_supp, wonder_deaths := 0]
+    cmp_icd[is.na(nDx), nDx := 0]
+    cmp_icd[, diff := nDx - wonder_deaths]
+    
+    mm_icd <- cmp_icd[
+      (!is_supp & abs(diff) > 1e-6) |
+        (is_supp & (nDx < 1 | nDx > 9))
+    ]
+    if (nrow(mm_icd) > 0L) {
+      message(sprintf("  FAIL [%d icd %s (%s)]: mismatch!", yr, chk$tag, chk$icd_source))
+      print(mm_icd)
+      fwrite(mm_icd, file.path(OUT_DIR, sprintf("mismatch_icd_%s_%d.csv", chk$tag, yr)))
+      all_failures[[paste0("icd_", chk$tag, "_", yr)]] <- mm_icd
+    } else {
+      message(sprintf("  PASS [%d icd %s (%s)]: exact match (total = %s).",
+                      yr, chk$tag, chk$icd_source,
+                      format(sum(cmp_icd$nDx), big.mark = ",")))
+    }
+  }
 }
 
 if (length(all_failures) > 0L) {

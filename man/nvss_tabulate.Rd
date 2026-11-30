@@ -16,6 +16,9 @@ nvss_tabulate(
   redistribute = TRUE,
   complete_grid = FALSE,
   geo_filter = c("residence", "occurrence", "both"),
+  icd9_codes = NULL,
+  icd10_codes = NULL,
+  icd_source = c("underlying", "any"),
   output_dir = NULL,
   output_pattern = "nvss_deaths_{year}.csv",
   file_pattern = file.path("mort{year}", "MULT{year}USAllCnty.txt"),
@@ -61,6 +64,23 @@ zero-death cells for all combinations of observed levels. Defaults to \code{FALS
 \item{geo_filter}{Character scalar: \code{"residence"} (default, 50 US states
 + DC residents), \code{"occurrence"}, or \code{"both"}.}
 
+\item{icd9_codes}{Optional character vector of ICD-9 codes/prefixes (3- or
+4-digit, with or without dots) used to filter deaths in 1989-1998. Use a
+leading \code{"E"} for external causes (e.g., \code{"E900"}, \code{"E901.0"})
+and plain digits (or optional leading \code{"N"}) for diseases and
+Nature-of-Injury codes (e.g., \code{"992"}, \code{"991.6"}). Required if any
+requested year is \code{<= 1998} and \code{icd10_codes} is provided.}
+
+\item{icd10_codes}{Optional character vector of ICD-10 codes/prefixes (3- or
+4-character, with or without dots; e.g., \code{"X30"}, \code{"T67"},
+\code{"T67.0"}) used to filter deaths in 1999+. Required if any requested
+year is \code{>= 1999} and \code{icd9_codes} is provided.}
+
+\item{icd_source}{Character scalar controlling which cause-of-death fields
+are searched when \code{icd9_codes} or \code{icd10_codes} is provided:
+\code{"underlying"} (default, underlying cause only) or \code{"any"}
+(underlying cause plus all 20 Record-Axis multiple-cause fields).}
+
 \item{output_dir}{Optional directory path where annual CSV files will be saved.}
 
 \item{output_pattern}{Character glue pattern for annual output filenames inside
@@ -80,9 +100,11 @@ If \code{return_data = TRUE}, a \code{data.table} combining all
 }
 \description{
 Reads fixed-width NVSS All-County mortality microdata files (1989 onwards),
-filters to US residents (50 states + DC by default), cleans selected
-demographic, geographic, and cause-of-death variables (ICD-9 for 1989-1998;
-ICD-10 for 1999+), optionally harmonizes longitudinal county FIPS boundaries,
-reports missingness, optionally performs sequential proportional
+filters to US residents (50 states + DC by default), optionally restricts to
+deaths matching a user-specified set of ICD-9 and/or ICD-10 codes (underlying
+cause only or any mention including Record-Axis contributing causes), cleans
+selected demographic, geographic, and cause-of-death variables (ICD-9 for
+1989-1998; ICD-10 for 1999+), optionally harmonizes longitudinal county FIPS
+boundaries, reports missingness, optionally performs sequential proportional
 redistribution of missing values with fallback, and saves one CSV file per year.
 }

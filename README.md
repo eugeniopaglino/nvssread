@@ -1,34 +1,28 @@
-<!-- badges: start -->
+# nvssread
+
 <!-- badges: start -->
 [![R-CMD-check](https://github.com/eugeniopaglino/nvssread/actions/workflows/R-CMD-check.yaml/badge.svg)](https://github.com/eugeniopaglino/nvssread/actions/workflows/R-CMD-check.yaml)
 [![Validate Public NVSS vs CDC WONDER](https://github.com/eugeniopaglino/nvssread/actions/workflows/validate-public-nvss.yaml/badge.svg)](https://github.com/eugeniopaglino/nvssread/actions/workflows/validate-public-nvss.yaml)
 <!-- badges: end -->
 
-# nvssread
+`nvssread` reads fixed-width National Vital Statistics System (NVSS) All-County mortality microdata files (**1989 onwards**), optionally filters records by user-specified ICD-9 and/or ICD-10 codes (underlying cause or any Record-Axis multiple-cause mention), cleans and harmonizes demographic, geographic, and cause-of-death (ICD-9 and ICD-10) variables, optionally harmonizes longitudinal county FIPS boundaries and performs sequential proportional redistribution of missing values, and exports one tabulated CSV file per year.
 
-`nvssread` reads fixed-width National Vital Statistics System (NVSS) All-County mortality microdata files (**1989 onwards**), cleans and harmonizes demographic, geographic, and cause-of-death (ICD-9 and ICD-10) variables, optionally harmonizes longitudinal county FIPS boundaries and performs sequential proportional redistribution of missing values, and exports one tabulated CSV file per year.
-
-The package is built around a single main function `nvss_tabulate()` so researchers without direct server access can send an exact function call to someone who can access the server to generate reproducible death tables.
+The package is built around a single main function—`nvss_tabulate()`—so researchers without direct server access can send an exact function call to the server operator to generate reproducible death tables.
 
 ---
 
 ## Installation
 
-Install from GitHub:
+Install from GitHub using `remotes` or `devtools`:
 
 ```r
-devtools::install_github("eugeniopaglino/nvssread", force=T)
+# Latest development version
+remotes::install_github("eugeniopaglino/nvssread")
 
-# Or using pak:
-pak::pkg_install("eugeniopaglino/nvssread")
-```
+# Specific tagged release (recommended for reproducibility)
+remotes::install_github("eugeniopaglino/nvssread@v0.2.0")
 
-If this fails, or if you do not have access to the internet on your machine, download the zipped package from the Code tab and install directly from the local package folder:
-
-```r
-install.packages("path/to/nvssread", repos = NULL, type = "source")
-
-# Or using devtools (recommended during development):
+# Or install from a local package folder:
 devtools::install("path/to/nvssread")
 devtools::test("path/to/nvssread")
 ```
@@ -39,7 +33,7 @@ devtools::test("path/to/nvssread")
 
 ## Expected Input Directory Layout
 
-By default, `nvss_tabulate()` expects annual fixed-width files arranged inside `data_dir` using the following naming pattern:
+By default, `nvss_tabulate()` expects annual fixed-width files arranged inside `data_dir` using the standard NCHS All-County naming pattern:
 
 ```text
 data_dir/
@@ -52,7 +46,7 @@ data_dir/
     └── MULT2024USAllCnty.txt
 ```
 
-Some renaming might be needed for this to work. Alternatively, you can override `file_pattern` using `{year}` as a placeholder (e.g., `file_pattern = "MULT{year}USAllCnty.txt"`). This can become tedious though, so doing the renaming once might be easier in the long-run.
+If your server uses a different folder or filename convention, override `file_pattern` using `{year}` as a placeholder (e.g., `file_pattern = "MULT{year}USAllCnty.txt"` for a flat folder).
 
 ---
 
@@ -75,8 +69,26 @@ nvss_tabulate(
 )
 ```
 
+### Filtering by Specific ICD Codes (Underlying or Contributing)
+
+To extract deaths matching a specific set of ICD-9 and/or ICD-10 codes—either as the underlying cause (`icd_source = "underlying"`) or anywhere in the Record-Axis multiple-cause fields (`icd_source = "any"`)—supply `icd9_codes` (for 1989–1998) and/or `icd10_codes` (for 1999+). Both 3-character prefixes and 4-character codes are supported:
+
+```r
+# Example: any-mention heat-related deaths, 1989-2024
+heat_dt <- nvss_tabulate(
+  data_dir           = "/path/to/restricted/nvss",
+  years              = 1989:2024,
+  vars               = c("month", "state", "county", "sex", "age"),
+  harmonize_counties = TRUE,
+  icd9_codes         = c("E900", "992"),
+  icd10_codes        = c("X30", "T67"),
+  icd_source         = "any",
+  output_dir         = "/path/to/outputs/heat_deaths"
+)
+```
+
 **Exported functions:**
-- `nvss_tabulate()` — main reader, cleaner, redistributor, and annual CSV exporter.
+- `nvss_tabulate()` — main reader, ICD filter, cleaner, redistributor, and annual CSV exporter.
 - `nvss_cod_groups()` — returns the 27 harmonized cause-of-death category names.
 - `nvss_county_crosswalk()` — returns the longitudinal US county FIPS crosswalk (`1989–present`) used when `harmonize_counties = TRUE`, so researchers can apply identical county groupings to Census/population denominator files.
 
@@ -97,6 +109,9 @@ nvss_tabulate(
 | `redistribute` | `TRUE` | If `TRUE`, sequentially redistributes missing values proportionally with coarser-stratum fallback. Missing counts are always printed to the console regardless of this setting. |
 | `complete_grid` | `FALSE` | If `TRUE`, expands the table to include zero-death rows (`nDx = 0`) for all combinations of observed levels (preserving only observed state–county pairs). Keep `FALSE` for high-dimensional tables to avoid huge CSVs. |
 | `geo_filter` | `"residence"` | Restricts records to the 50 US states + DC by `"residence"` (default), `"occurrence"`, or `"both"`. |
+| `icd9_codes` | `NULL` | Optional character vector of ICD-9 codes/prefixes (3- or 4-digit, with or without dots) used to filter 1989–1998 records. Prefix external causes with `"E"` (e.g., `"E900"`, `"E901.0"`) and use plain digits or optional `"N"` for diseases and Nature-of-Injury codes (e.g., `"992"`, `"991.6"`). Required if an ICD filter is used and any requested year is `<= 1998`. |
+| `icd10_codes` | `NULL` | Optional character vector of ICD-10 codes/prefixes (3- or 4-character, with or without dots; e.g., `"X30"`, `"T67"`, `"T67.0"`, `"U07.1"`) used to filter 1999+ records. Required if an ICD filter is used and any requested year is `>= 1999`. |
+| `icd_source` | `"underlying"` | Cause fields searched when `icd9_codes` or `icd10_codes` is provided: `"underlying"` (underlying cause only) or `"any"` (underlying cause plus all 20 Record-Axis multiple-cause fields). |
 | `output_dir` | `NULL` | Directory where annual CSVs are saved (created automatically if needed). If `NULL`, no files are written. |
 | `output_pattern` | `"nvss_deaths_{year}.csv"` | Filename template inside `output_dir`. |
 | `file_pattern` | `"mort{year}/MULT{year}USAllCnty.txt"` | Relative input file template inside `data_dir`. |
@@ -191,7 +206,14 @@ Underlying cause of death (`ICD-9` at positions 142–145 for 1989–1998; `ICD-
 | 26 | `Symptoms, signs, and ill-defined conditions` | `780–799`, excl. `790.3` | `R00–R99`, excl. `R78.0` |
 | 27 | `All other causes` | `280–289`, `630–739`, and other valid residual codes | `D50–D89`, `G99`, `H00–H99`, `J99`, `L00–L99`, `M00–M99`, `N99`, `O00–O99`, `U00–U99` (excl. `U07.1`), and other valid residual codes |
 
-### 5. Reading Output CSVs Back Into R
+### 5. Custom ICD Inclusion Filtering (Underlying vs. Record-Axis Multiple Cause)
+
+- **Prefix and exact matching:** Passing a 3-character code (e.g., `"T67"`, `"E900"`, `"992"`) matches the entire category and all 4-character subcategories; passing a 4-character code (e.g., `"T67.0"`, `"U07.1"`, `"991.6"`) matches only that specific code. Dots and asterisks are stripped automatically.
+- **Record-Axis multiple causes (`icd_source = "any"`):** Searches `ucod` plus all 20 NCHS Record-Axis condition slots (`341–440` in 1989–2002; `344–443` in 2003+). Each matching death certificate is counted at most once per call. For non-exclusive conditions that can co-occur on the same certificate (such as heat- and cold-related deaths), run separate `nvss_tabulate()` calls.
+- **ICD-9 External vs. Nature-of-Injury disambiguation:** On 1989–1998 tapes, NCHS omits the leading `"E"` from external causes and uses Position 5 of each 5-byte Record-Axis slot as a Nature-of-Injury flag (`1` = Nature-of-Injury `800–999`, `0` = all other codes including `E800–E999`). Supplying `"E900"` / `"E901"` vs. `"992"` / `"991"` (or `"N992"` / `"N991"`) ensures external and Nature-of-Injury codes never collide. For 1999+ ICD-10 Record-Axis slots, only Positions 1–4 are read so the Position 5 pregnancy-checkbox flag never interferes with matching.
+- **Transition enforcement & redistribution:** When filtering across the 1998/1999 transition, both `icd9_codes` and `icd10_codes` must be supplied. Filtering runs before aggregation and missing-value redistribution, so missing demographics are redistributed using the observed distribution of the filtered cause subset.
+
+### 6. Reading Output CSVs Back Into R
 
 Always read FIPS columns as **character** so leading zeros (e.g., `"01"`, `"06037"`) are preserved:
 
@@ -225,6 +247,7 @@ Because NCHS public-use mortality files share the exact same fixed-width record 
 * **`age × sex × race_eth`:** 1990 (ICD-9, `race_groups = "bw"`), 2000 (bridged race), 2020, and 2024 (`single_multi`, pooling `NH API` + `NH Multiple/Other` to reconcile Race Recode 40 code 23).
 * **`sex × cod` (all 27 cause-of-death groups):** 1990 (ICD-9) and 2020 (ICD-10, including COVID-19).
 * **`state` and `county` totals:** 1990 and 2000, verifying exact counts for every unmasked county (population ≥ 100,000) and totals across all 50 states + DC (within CDC WONDER suppression bounds where applicable).
+* **ICD inclusion filters (`icd9_codes`, `icd10_codes`, `icd_source`):** 1990 (underlying heat `E900` and cold `E901`) and 2020 (underlying and any-mention heat `X30`/`T67`, cold `X31`/`T68`/`T69`, and any-mention COVID-19 `U07.1`).
 
 To run the full validation suite locally from the package root (downloads and caches the official NCHS public-use zip files in `validation/cache/`):
 
@@ -232,13 +255,13 @@ To run the full validation suite locally from the package root (downloads and ca
 source("validation/validate_public_nvss.R")
 ```
 
-The same tests can also be triggered on demand in GitHub Actions under **Actions → Validate Public NVSS vs CDC WONDER** (and runs automatically on version tags `v*`).
+The same suite can also be triggered on demand in GitHub Actions under **Actions → Validate Public NVSS vs CDC WONDER** (and runs automatically on version tags `v*`).
 
 ---
 
 ## Researcher Table Request Template
 
-Researchers who need custom tables from the restricted server can copy, edit, and send this snippet to someone who has access to the server:
+Researchers who need custom tables from the restricted server can copy, edit, and send this snippet to the server operator:
 
 ```r
 # --- Table Request ---
@@ -248,7 +271,7 @@ Researchers who need custom tables from the restricted server can copy, edit, an
 library(nvssread)
 
 nvss_tabulate(
-  data_dir           = SERVER_DATA_DIR, # location of the restricted data on the server
+  data_dir           = SERVER_DATA_DIR, # filled in by server operator
   years              = 1989:2024,
   vars               = c("state", "county", "sex", "age", "race_eth", "cod"),
   age_type           = "abridged",      # "abridged" or "single"
@@ -259,6 +282,9 @@ nvss_tabulate(
   redistribute       = TRUE,            # TRUE (proportional w/ fallback) or FALSE (keep NAs)
   complete_grid      = FALSE,           # TRUE only for lower-dimensional tables
   geo_filter         = "residence",     # "residence", "occurrence", or "both"
+  icd9_codes         = NULL,            # optional ICD-9 filter for <=1998 (e.g., c("E900", "992"))
+  icd10_codes        = NULL,            # optional ICD-10 filter for >=1999 (e.g., c("X30", "T67"))
+  icd_source         = "underlying",    # "underlying" or "any" (includes Record-Axis contributing)
   output_dir         = SERVER_OUT_DIR   # filled in by server operator
 )
 ```
@@ -267,6 +293,5 @@ nvss_tabulate(
 
 ## Companion Package & Status
 
-- **Supported now:** 1989–2024+ NVSS All-County files (1989–1995, 1996–1998, 1999–2002, and 2003+ layouts), ICD-9 and ICD-10 cause-of-death harmonization, and longitudinal county FIPS harmonization.
-- **Population denominators:** Public population denominators in a matching schema (SEER, Census PEP, and IPUMS) are maintained separately in the companion `nvsspop` package so researchers can generate denominators locally without server access (this is in progress).
-
+- **Supported now:** 1989–2024+ NVSS All-County files (1989–1995, 1996–1998, 1999–2002, and 2003+ layouts), ICD-9 and ICD-10 cause-of-death harmonization, custom underlying/Record-Axis ICD filtering, and longitudinal county FIPS harmonization.
+- **Population denominators:** Public population denominators in a matching schema (SEER, Census PEP, and IPUMS) are maintained separately in the companion `nvsspop` package so researchers can generate denominators locally without server access.

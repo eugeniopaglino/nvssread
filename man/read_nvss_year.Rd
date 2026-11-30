@@ -9,7 +9,9 @@ read_nvss_year(
   year,
   vars,
   geo_filter = "residence",
-  race_groups = "detailed"
+  race_groups = "detailed",
+  has_icd_filter = FALSE,
+  icd_source = "underlying"
 )
 }
 \arguments{
@@ -21,7 +23,11 @@ read_nvss_year(
 
 \item{geo_filter}{Geographic restriction ("residence", "occurrence", "both").}
 
-\item{race_groups}{Type of race group ("detailed", "wbh", "wb").}
+\item{race_groups}{Type of race group ("detailed", "wbh", "bw").}
+
+\item{has_icd_filter}{Logical. Whether an ICD inclusion filter is active.}
+
+\item{icd_source}{Character scalar ("underlying" or "any").}
 }
 \value{
 A data.table of raw extracted fields.

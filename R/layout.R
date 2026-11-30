@@ -13,6 +13,8 @@ get_nvss_layout <- function(year) {
   # - Official FIPS state/county codes live at 119-128 (occurrence 119-120,
   #   residence state 124-125, residence county 126-128).
   # - Data year is 2-digit at 1-2 in 1989-1995, and 4-digit at 115-118 in 1996-2002.
+  # - Record-Axis conditions live at 341-440 (20 slots x 5 bytes: pos 1-4 = code,
+  #   pos 5 = Nature-of-Injury flag in 1989-1998 ICD-9, blank in 1999-2002 ICD-10).
   if (year <= 2002L) {
     yr_pos <- if (year <= 1995L) {
       list(start = 1L, end = 2L, type = "i")
@@ -20,24 +22,44 @@ get_nvss_layout <- function(year) {
       list(start = 115L, end = 118L, type = "i")
     }
     
-    return(list(
+    layout <- list(
       year             = yr_pos,
       month            = list(start =  55L, end =  56L, type = "i"),
       state_occurrence = list(start = 119L, end = 120L, type = "c"),
       state_residence  = list(start = 124L, end = 125L, type = "c"),
       county_residence = list(start = 126L, end = 128L, type = "c"),
       birth_place      = list(start =  78L, end =  79L, type = "c"),
-      resident_status = list(start = 20L, end = 20L, type = "c"),
+      resident_status  = list(start =  20L, end =  20L, type = "c"),
       sex              = list(start =  59L, end =  59L, type = "c"),
       age_type         = list(start =  64L, end =  64L, type = "i"),
       age_val          = list(start =  65L, end =  66L, type = "i"),
       ucod             = list(start = 142L, end = 145L, type = "c"),
       race_detail      = list(start =  60L, end =  61L, type = "c"),
       hispanic_origin  = list(start =  80L, end =  81L, type = "i")
-    ))
+    )
+    
+    ra_starts <- seq.int(341L, by = 5L, length.out = 20L)
+    for (k in seq_len(20L)) {
+      layout[[sprintf("ra_%02d", k)]] <- list(
+        start = ra_starts[[k]],
+        end   = ra_starts[[k]] + 3L,
+        type  = "c"
+      )
+      if (year <= 1998L) {
+        layout[[sprintf("ra_noi_%02d", k)]] <- list(
+          start = ra_starts[[k]] + 4L,
+          end   = ra_starts[[k]] + 4L,
+          type  = "c"
+        )
+      }
+    }
+    
+    return(layout)
   }
   
   # 2003 onwards All-County Mortality Layout
+  # Record-Axis conditions live at 344-443 (20 slots x 5 bytes; pos 1-4 = ICD-10
+  # code, pos 5 = blank or maternal pregnancy-checkbox flag).
   layout <- list(
     year             = list(start = 102L, end = 105L, type = "i"),
     month            = list(start =  65L, end =  66L, type = "i"),
@@ -45,7 +67,7 @@ get_nvss_layout <- function(year) {
     state_residence  = list(start =  29L, end =  30L, type = "c"),
     county_residence = list(start =  35L, end =  37L, type = "c"),
     birth_place      = list(start =  59L, end =  60L, type = "c"),
-    resident_status = list(start = 20L, end = 20L, type = "c"),
+    resident_status  = list(start =  20L, end =  20L, type = "c"),
     sex              = list(start =  69L, end =  69L, type = "c"),
     age_type         = list(start =  70L, end =  70L, type = "i"),
     age_val          = list(start =  71L, end =  73L, type = "i"),
@@ -54,6 +76,15 @@ get_nvss_layout <- function(year) {
     race_rec5        = list(start = 450L, end = 450L, type = "c"),
     hispanic_origin  = list(start = 484L, end = 486L, type = "i")
   )
+  
+  ra_starts <- seq.int(344L, by = 5L, length.out = 20L)
+  for (k in seq_len(20L)) {
+    layout[[sprintf("ra_%02d", k)]] <- list(
+      start = ra_starts[[k]],
+      end   = ra_starts[[k]] + 3L,
+      type  = "c"
+    )
+  }
   
   # Race Recode 40 (positions 489-490) only exists starting in 2012
   if (year >= 2012L) {
@@ -65,10 +96,12 @@ get_nvss_layout <- function(year) {
 
 #' Determine minimal raw fields needed for requested tabulation variables
 #' @keywords internal
-required_raw_fields <- function(vars, year, geo_filter = "residence", race_groups = "detailed") {
+required_raw_fields <- function(vars, year, geo_filter = "residence",
+                                race_groups = "detailed",
+                                has_icd_filter = FALSE,
+                                icd_source = "underlying") {
   fields <- c("year")
   
-  # Inside required_raw_fields() — update the geo_filter block:
   if (geo_filter %in% c("residence", "both")) {
     fields <- c(fields, "state_residence", "resident_status")
   }
@@ -93,8 +126,14 @@ required_raw_fields <- function(vars, year, geo_filter = "residence", race_group
   if ("nativity" %in% vars) {
     fields <- c(fields, "birth_place")
   }
-  if ("cod" %in% vars) {
+  if ("cod" %in% vars || isTRUE(has_icd_filter)) {
     fields <- c(fields, "ucod")
+  }
+  if (isTRUE(has_icd_filter) && identical(icd_source, "any")) {
+    fields <- c(fields, sprintf("ra_%02d", 1:20))
+    if (year <= 1998L) {
+      fields <- c(fields, sprintf("ra_noi_%02d", 1:20))
+    }
   }
   if ("race_eth" %in% vars) {
     fields <- c(fields, "race_detail")

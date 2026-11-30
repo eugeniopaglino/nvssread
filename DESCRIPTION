@@ -9,11 +9,12 @@ Authors@R: person(
     comment = c(ORCID = "0000-0001-8733-6460")
   )
 Description: Flexibly reads fixed-width National Vital Statistics System (NVSS)
-    mortality files (1989 onwards), harmonizes demographic, geographic
-    (including optional longitudinal county FIPS crosswalks), and cause-of-death
-    (ICD-9 and ICD-10) variables, optionally performs sequential proportional
-    redistribution of missing values with hierarchical fallback, and exports
-    annual tabulated CSV files.
+    mortality files (1989 onwards), optionally filters deaths by user-specified
+    ICD-9 and/or ICD-10 codes (underlying cause or any Record-Axis mention),
+    harmonizes demographic, geographic (including optional longitudinal county
+    FIPS crosswalks), and cause-of-death variables, optionally performs
+    sequential proportional redistribution of missing values with hierarchical
+    fallback, and exports annual tabulated CSV files.
 License: MIT + file LICENSE
 Encoding: UTF-8
 RoxygenNote: 7.3.3
@@ -25,5 +26,3 @@ Imports:
 Suggests:
     testthat (>= 3.0.0)
 Config/testthat/edition: 3
-URL: https://github.com/eugeniopaglino/nvssread
-BugReports: https://github.com/eugeniopaglino/nvssread/issues
