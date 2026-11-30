@@ -171,7 +171,15 @@ nvss_county_crosswalk <- function() {
       ),
       harmonized_FIPS = "02901",
       reason          = "Alaska: Southeast AK reorganization cluster (Skagway/Yakutat/Angoon/Wrangell/Petersburg/POW/Ketchikan)"
+    ),
+    
+    # --- Arizona: La Paz (04012) not reported separately from Yuma (04027) in NVSS until 1994 ---
+    data.table::data.table(
+      raw_FIPS        = c("04012", "04027"),
+      harmonized_FIPS = "04027",
+      reason          = "Arizona: La Paz County combined with Yuma County (not reported separately in NVSS until 1994)"
     )
+    
   ))
   
   xw[, harmonized_state_FIPS  := substr(harmonized_FIPS, 1L, 2L)]

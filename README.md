@@ -160,7 +160,7 @@ The death count column is always named **`nDx`** (numeric; may contain fractiona
 ### 3. Longitudinal County FIPS Harmonization (`1989–present`)
 
 When `harmonize_counties = TRUE`, `nvss_tabulate()` applies `nvss_county_crosswalk()` to reconcile historical US county FIPS renames, merges, splits, and reorganizations:
-- **1-to-1 renames:** Dade FL (`12025` → `12086`), Shannon SD (`46113` → `46102`), Wade Hampton AK (`02270` → `02158`).
+- **1-to-1 renames:** Dade FL (`12025` → `12086`), Shannon SD (`46113` → `46102`), Wade Hampton AK (`02270` → `02158`), La Paz AZ (`04012` → `04027`).
 - **Absorbed cities/counties:** Virginia independent cities reverted to surrounding counties (`51780` → `51083`, `51560` → `51005`, `51515` → `51019`), Yellowstone National Park MT (`30113` → `30031`), and Kalawao HI (`15005` → `15009`).
 - **Multi-county clusters:** All 8 legacy Connecticut counties and all 9 post-2022 planning regions are combined statewide into `09900`; Adams/Boulder/Broomfield/Jefferson/Weld CO are combined into `08901`; and Alaska census-area reorganizations are collapsed into consistent longitudinal units (including Southeast Alaska `02901`).
 
