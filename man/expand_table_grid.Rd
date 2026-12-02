@@ -4,7 +4,7 @@
 \alias{expand_table_grid}
 \title{Expand observed table to full Cartesian grid (preserving observed state-county pairs)}
 \usage{
-expand_table_grid(tbl, tab_vars, age_levels = NULL)
+expand_table_grid(tbl, tab_vars, age_levels = NULL, edu_levels = NULL)
 }
 \description{
 Expand observed table to full Cartesian grid (preserving observed state-county pairs)
