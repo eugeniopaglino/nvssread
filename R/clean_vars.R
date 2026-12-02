@@ -9,31 +9,46 @@ clean_sex <- function(x) {
   )
 }
 
-#' Build ordered abridged age labels up to age_top+
+#' Build ordered abridged age labels from age_min up to age_top+
 #' @keywords internal
-abridged_age_levels <- function(age_top = 85L) {
+abridged_age_levels <- function(age_top = 85L, age_min = 0L) {
   age_top <- as.integer(age_top)
-  if (is.na(age_top) || age_top < 5L || (age_top %% 5L) != 0L) {
-    stop("For age_type = 'abridged', 'age_top' must be a multiple of 5 (at least 5).", call. = FALSE)
+  age_min <- as.integer(age_min)
+  if (is.na(age_top) || age_top < max(5L, age_min) || (age_top %% 5L) != 0L) {
+    stop(
+      sprintf(
+        "For age_type = 'abridged', 'age_top' must be a multiple of 5 (at least %d).",
+        max(5L, age_min)
+      ),
+      call. = FALSE
+    )
   }
-  starts <- seq.int(5L, age_top - 5L, by = 5L)
-  mid_labels <- sprintf("%02d-%02d", starts, starts + 4L)
-  c("00-00", "01-04", mid_labels, sprintf("%02d+", age_top))
+  if (age_min == 0L) {
+    starts <- seq.int(5L, age_top - 5L, by = 5L)
+    mid_labels <- if (age_top > 5L) sprintf("%02d-%02d", starts, starts + 4L) else character(0L)
+    return(c("00-00", "01-04", mid_labels, sprintf("%02d+", age_top)))
+  }
+  
+  if ((age_min %% 5L) != 0L) {
+    stop("'age_min' must be 0 or a multiple of 5 for abridged age.", call. = FALSE)
+  }
+  if (age_top == age_min) {
+    return(sprintf("%02d+", age_top))
+  }
+  starts <- seq.int(age_min, age_top - 5L, by = 5L)
+  c(sprintf("%02d-%02d", starts, starts + 4L), sprintf("%02d+", age_top))
 }
 
-#' Clean NVSS Detail Age (1989-2002 3-digit or 2003+ 4-digit) into abridged or single years
+#' Decode NVSS Detail Age (1989-2002 3-digit or 2003+ 4-digit) into completed years
 #' @keywords internal
-clean_age <- function(age_type, age_val, year = 2003L,
-                      mode = c("abridged", "single"), age_top = NULL) {
-  mode <- match.arg(mode)
-  
+compute_age_years <- function(age_type, age_val, year = 2003L) {
   if (year <= 2002L) {
     # 1989-2002 3-digit Detail Age (locations 64-66):
     #   0 + 01-99 -> age in years (<100)
     #   1 + 00-99 -> 100 + age_val (years 100+)
     #   2..6      -> infant units (months/weeks/days/hours/minutes) -> 0
     #   9 / NA    -> Age not stated -> NA
-    age_yrs <- data.table::fcase(
+    data.table::fcase(
       age_type %between% c(2L, 6L), 0L,
       age_type == 0L & !is.na(age_val) & age_val %between% c(0L, 99L), as.integer(age_val),
       age_type == 1L & !is.na(age_val) & age_val %between% c(0L, 99L), 100L + as.integer(age_val),
@@ -44,17 +59,27 @@ clean_age <- function(age_type, age_val, year = 2003L,
     #   1 + 000-135 -> years (1 + 999 -> NA)
     #   2..6        -> infant units -> 0
     #   9 / NA      -> Age not stated -> NA
-    age_yrs <- data.table::fcase(
+    data.table::fcase(
       age_type %between% c(2L, 6L), 0L,
       age_type == 1L & !is.na(age_val) & age_val < 999L, as.integer(age_val),
       default = NA_integer_
     )
   }
+}
+
+#' Clean NVSS Detail Age (1989-2002 3-digit or 2003+ 4-digit) into abridged or single years
+#' @keywords internal
+clean_age <- function(age_type, age_val, year = 2003L,
+                      mode = c("abridged", "single"), age_top = NULL,
+                      age_min = 0L) {
+  mode <- match.arg(mode)
+  age_min <- as.integer(age_min)
+  age_yrs <- compute_age_years(age_type, age_val, year = year)
   
   if (mode == "abridged") {
     if (is.null(age_top)) age_top <- 85L
     age_top <- as.integer(age_top)
-    levels_abr <- abridged_age_levels(age_top)
+    levels_abr <- abridged_age_levels(age_top, age_min = age_min)
     
     out <- rep(NA_character_, length(age_yrs))
     ok <- !is.na(age_yrs)
@@ -79,22 +104,136 @@ clean_age <- function(age_type, age_val, year = 2003L,
   if (is.infinite(age_top) || is.na(age_top)) {
     out <- ifelse(is.na(age_yrs), NA_character_, as.character(age_yrs))
     max_obs <- suppressWarnings(max(age_yrs, na.rm = TRUE))
-    if (is.finite(max_obs)) {
-      attr(out, "age_levels") <- as.character(seq.int(0L, max_obs))
+    if (is.finite(max_obs) && max_obs >= age_min) {
+      attr(out, "age_levels") <- as.character(seq.int(age_min, max_obs))
     }
     return(out)
   }
   
   age_top <- as.integer(age_top)
-  if (age_top < 1L) {
-    stop("For age_type = 'single', 'age_top' must be >= 1, Inf, or NA.", call. = FALSE)
+  if (age_top < max(1L, age_min)) {
+    stop(
+      sprintf("For age_type = 'single', 'age_top' must be >= %d, Inf, or NA.", max(1L, age_min)),
+      call. = FALSE
+    )
   }
   out <- ifelse(
     is.na(age_yrs), NA_character_,
     ifelse(age_yrs >= age_top, paste0(age_top, "+"), as.character(age_yrs))
   )
-  attr(out, "age_levels") <- c(as.character(seq.int(0L, age_top - 1L)), paste0(age_top, "+"))
+  attr(out, "age_levels") <- if (age_top == age_min) {
+    paste0(age_top, "+")
+  } else {
+    c(as.character(seq.int(age_min, age_top - 1L)), paste0(age_top, "+"))
+  }
   out
+}
+
+#' Return ordered output category labels for educational attainment
+#' @keywords internal
+edu_levels <- function(edu_groups = c("detailed", "ba")) {
+  edu_groups <- match.arg(edu_groups)
+  if (edu_groups == "ba") {
+    c("No BA", "BA+")
+  } else {
+    c(
+      "Less than high school",
+      "High school graduate",
+      "Some college",
+      "College graduate"
+    )
+  }
+}
+
+#' Map 1989 year-based NVSS education codes (00-17, 99=NS) to 5 comparable levels
+#' @keywords internal
+map_edu_1989 <- function(x) {
+  val <- suppressWarnings(as.integer(trimws(x)))
+  data.table::fcase(
+    !is.na(val) & val %between% c(0L, 11L),  "Less than high school",
+    !is.na(val) & val == 12L,                "High school graduate",
+    !is.na(val) & val %between% c(13L, 15L), "Some college",
+    !is.na(val) & val == 16L,                "Bachelor's degree",
+    !is.na(val) & val == 17L,                "Graduate degree",
+    default = NA_character_
+  )
+}
+
+#' Map 2003 degree-based NVSS education codes (1-8, 9=Unknown) to 5 comparable levels
+#' @keywords internal
+map_edu_2003 <- function(x) {
+  val <- trimws(x)
+  data.table::fcase(
+    val %chin% c("1", "2"), "Less than high school",
+    val == "3",             "High school graduate",
+    val %chin% c("4", "5"), "Some college",
+    val == "6",             "Bachelor's degree",
+    val %chin% c("7", "8"), "Graduate degree",
+    default = NA_character_
+  )
+}
+
+#' Clean NVSS educational attainment across 1989 and 2003 certificate revisions
+#'
+#' Returns a list with \code{edu5} (5-level character vector retaining separate
+#' Bachelor's and Graduate levels for Rostron Table 4 adjustment) and \code{rev}
+#' (\code{"1989"}, \code{"2003"}, or \code{NA_character_} when no education item
+#' was present on the death certificate).
+#'
+#' @keywords internal
+clean_edu <- function(edu_1989, edu_2003 = NULL, edu_flag = NULL, year = 2003L) {
+  if (year <= 2002L) {
+    edu5 <- map_edu_1989(edu_1989)
+    return(list(
+      edu5 = edu5,
+      rev  = rep("1989", length(edu5))
+    ))
+  }
+  
+  n   <- length(edu_flag)
+  flg <- trimws(edu_flag)
+  e89 <- if (!is.null(edu_1989)) map_edu_1989(edu_1989) else rep(NA_character_, n)
+  e03 <- if (!is.null(edu_2003)) map_edu_2003(edu_2003) else rep(NA_character_, n)
+  
+  # Dispatch on edu_flag (0 = 1989, 1 = 2003, 2 = no item), with defensive
+  # fallback if edu_flag is ever blank in a post-2017 file
+  rev <- data.table::fcase(
+    flg == "0",  "1989",
+    flg == "1",  "2003",
+    flg == "2",  NA_character_,
+    !is.na(e03), "2003",
+    !is.na(e89), "1989",
+    default = NA_character_
+  )
+  
+  edu5 <- data.table::fcase(
+    rev == "1989", e89,
+    rev == "2003", e03,
+    default = NA_character_
+  )
+  
+  list(edu5 = edu5, rev = rev)
+}
+
+#' Collapse 5-level educational attainment into 'detailed' (4-cat) or 'ba' (2-cat)
+#' @keywords internal
+collapse_edu <- function(edu5, edu_groups = c("detailed", "ba")) {
+  edu_groups <- match.arg(edu_groups)
+  if (edu_groups == "ba") {
+    data.table::fcase(
+      edu5 %chin% c("Less than high school", "High school graduate", "Some college"), "No BA",
+      edu5 %chin% c("Bachelor's degree", "Graduate degree"), "BA+",
+      default = NA_character_
+    )
+  } else {
+    data.table::fcase(
+      edu5 == "Less than high school", "Less than high school",
+      edu5 == "High school graduate",  "High school graduate",
+      edu5 == "Some college",          "Some college",
+      edu5 %chin% c("Bachelor's degree", "Graduate degree"), "College graduate",
+      default = NA_character_
+    )
+  }
 }
 
 #' Map Race Recode 40 (positions 489-490, 2012+) to base race labels

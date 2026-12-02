@@ -270,3 +270,175 @@ test_that("public-use files with blank state filter US residents via resident_st
   expect_equal(res[sex == "Male", nDx], 2)
   expect_equal(res[sex == "Female", nDx], 1)
 })
+
+test_that("clean_edu maps 1989 and 2003 formats and collapses cleanly to detailed/ba", {
+  # Pre-2003 (year-based)
+  res99 <- nvssread:::clean_edu(c("00", "11", "12", "13", "15", "16", "17", "99", NA), year = 1999L)
+  expect_equal(
+    res99$edu5,
+    c(
+      "Less than high school", "Less than high school",
+      "High school graduate",
+      "Some college", "Some college",
+      "Bachelor's degree", "Graduate degree",
+      NA_character_, NA_character_
+    )
+  )
+  expect_true(all(res99$rev == "1989"))
+  
+  # 2003+ mixed revision file
+  res05 <- nvssread:::clean_edu(
+    edu_1989 = c("10", "16", "17", NA,   NA,   NA,   NA),
+    edu_2003 = c(NA,   NA,   NA,   "2",  "5",  "8",  "9"),
+    edu_flag = c("0",  "0",  "0",  "1",  "1",  "1",  "2"),
+    year     = 2005L
+  )
+  expect_equal(
+    res05$edu5,
+    c(
+      "Less than high school", "Bachelor's degree", "Graduate degree",
+      "Less than high school", "Some college", "Graduate degree", NA_character_
+    )
+  )
+  expect_equal(res05$rev, c("1989", "1989", "1989", "2003", "2003", "2003", NA_character_))
+  
+  expect_equal(
+    nvssread:::collapse_edu(res05$edu5, "detailed"),
+    c(
+      "Less than high school", "College graduate", "College graduate",
+      "Less than high school", "Some college", "College graduate", NA_character_
+    )
+  )
+  expect_equal(
+    nvssread:::collapse_edu(res05$edu5, "ba"),
+    c("No BA", "BA+", "BA+", "No BA", "No BA", "BA+", NA_character_)
+  )
+})
+
+test_that("adjust_edu_counts applies format-aware Rostron ratios and strictly conserves stratum totals", {
+  ratios <- nvss_edu_ratios()
+  expect_equal(nrow(ratios), 16L)
+  expect_equal(ratios[scheme == "5level" & sex == "Female" & edu_level == "Less than high school", ratio], 1.23)
+  expect_equal(ratios[scheme == "3level" & sex == "Male" & edu_level == "More than high school", ratio], 1.03)
+  
+  edu5_vals <- c(
+    "Less than high school", "High school graduate", "Some college",
+    "Bachelor's degree", "Graduate degree"
+  )
+  tbl <- data.table::CJ(
+    year     = 2005L,
+    sex      = c("Female", "Male"),
+    .edu_rev = c("1989", "2003"),
+    edu      = edu5_vals,
+    sorted   = FALSE
+  )
+  tbl[, nDx := 100]
+  
+  adj <- nvssread:::adjust_edu_counts(tbl, tab_vars = c("year", "sex", ".edu_rev", "edu"))
+  
+  # Stratum totals strictly conserved (500 in each sex x .edu_rev stratum)
+  sums <- adj[, .(tot = sum(nDx)), by = .(year, sex, .edu_rev)]
+  expect_true(all(abs(sums$tot - 500) < 1e-10))
+  
+  # 1989 Female: BA (0.91) > Grad (0.80); 2003 Female: Some college == BA == Grad (all 1.00)
+  f89 <- adj[sex == "Female" & .edu_rev == "1989"]
+  expect_true(f89[edu == "Bachelor's degree", nDx] > f89[edu == "Graduate degree", nDx])
+  f03 <- adj[sex == "Female" & .edu_rev == "2003"]
+  expect_equal(f03[edu == "Some college", nDx], f03[edu == "Bachelor's degree", nDx])
+  expect_equal(f03[edu == "Bachelor's degree", nDx], f03[edu == "Graduate degree", nDx])
+})
+
+test_that("nvss_tabulate handles edu end-to-end (25+, state exclusion, adjustment, detailed/ba consistency)", {
+  tmp_dir <- tempfile("nvss_edu_")
+  dir.create(file.path(tmp_dir, "mort2005"), recursive = TRUE)
+  on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
+  
+  make_rec <- function(occ_st, res_st, sex, age_t, age_v, e89, e03, eflag) {
+    chars <- rep(" ", 500L)
+    put <- function(pos, txt) {
+      sp <- strsplit(txt, "")[[1L]]
+      chars[seq.int(pos, pos + length(sp) - 1L)] <<- sp
+    }
+    put(20L,  "1")
+    put(21L,  occ_st)
+    put(29L,  res_st)
+    put(61L,  e89)
+    put(63L,  e03)
+    put(64L,  eflag)
+    put(69L,  sex)
+    put(70L,  sprintf("%1d", age_t))
+    put(71L,  sprintf("%03d", age_v))
+    put(102L, "2005")
+    paste0(chars, collapse = "")
+  }
+  
+  # FL (12): 2003 format, 100% occurrence complete (except 1 FL resident who died in GA)
+  # TX (48): 1989 format, 100% occurrence complete
+  # GA (13): no education item (edu_flag == "2", 0% complete -> must be excluded)
+  recs <- c(
+    # FL residents aged 25+ dying in FL (2003 format)
+    make_rec("FL", "FL", "F", 1L, 30L, "  ", "1", "1"),
+    make_rec("FL", "FL", "F", 1L, 30L, "  ", "3", "1"),
+    make_rec("FL", "FL", "F", 1L, 30L, "  ", "4", "1"),
+    make_rec("FL", "FL", "F", 1L, 30L, "  ", "6", "1"),
+    make_rec("FL", "FL", "F", 1L, 30L, "  ", "8", "1"),
+    # FL resident aged 25+ dying in GA (edu_flag == "2" -> stays in FL & redistributed!)
+    make_rec("GA", "FL", "F", 1L, 30L, "  ", " ", "2"),
+    # FL resident aged 20 (under 25 -> must be dropped)
+    make_rec("FL", "FL", "F", 1L, 20L, "  ", "3", "1"),
+    # TX residents aged 25+ dying in TX (1989 format)
+    make_rec("TX", "TX", "M", 1L, 50L, "10", " ", "0"),
+    make_rec("TX", "TX", "M", 1L, 50L, "12", " ", "0"),
+    make_rec("TX", "TX", "M", 1L, 50L, "14", " ", "0"),
+    make_rec("TX", "TX", "M", 1L, 50L, "16", " ", "0"),
+    make_rec("TX", "TX", "M", 1L, 50L, "17", " ", "0"),
+    # GA residents aged 25+ dying in GA (excluded) + 1 dying in FL (also excluded!)
+    make_rec("GA", "GA", "M", 1L, 60L, "  ", " ", "2"),
+    make_rec("GA", "GA", "F", 1L, 60L, "  ", " ", "2"),
+    make_rec("FL", "GA", "F", 1L, 60L, "  ", "6", "1")
+  )
+  writeLines(recs, file.path(tmp_dir, "mort2005", "MULT2005USAllCnty.txt"))
+  
+  # Run detailed (without sex in vars, to also test internal sex handling)
+  expect_warning(
+    res_det <- nvss_tabulate(
+      data_dir   = tmp_dir,
+      years      = 2005L,
+      vars       = c("state", "age", "edu"),
+      edu_groups = "detailed",
+      edu_adjust = TRUE,
+      complete_grid = TRUE
+    ),
+    "Excluded 1 state\\(s\\)"
+  )
+  
+  # GA (13) excluded; FL has 6 deaths (5 in FL + 1 in GA, 20yo dropped); TX has 5 deaths
+  excl <- attr(res_det, "edu_excluded_states")
+  expect_equal(excl$state_FIPS, "13")
+  expect_equal(excl$state_abb, "GA")
+  expect_false("13" %in% res_det$state_FIPS)
+  expect_equal(sum(res_det[state_FIPS == "12", nDx]), 6, tolerance = 1e-10)
+  expect_equal(sum(res_det[state_FIPS == "48", nDx]), 5, tolerance = 1e-10)
+  # Complete grid for age starts at 25-29 (no <25 groups)
+  expect_false(any(c("00-00", "01-04", "20-24") %in% res_det$age))
+  expect_true("25-29" %in% res_det$age)
+  
+  # Run BA grouping and verify exact internal consistency with detailed
+  res_ba <- suppressWarnings(nvss_tabulate(
+    data_dir   = tmp_dir,
+    years      = 2005L,
+    vars       = c("state", "age", "edu"),
+    edu_groups = "ba",
+    edu_adjust = TRUE
+  ))
+  expect_equal(
+    res_ba[state_FIPS == "48" & edu == "BA+", sum(nDx)],
+    res_det[state_FIPS == "48" & edu == "College graduate", sum(nDx)],
+    tolerance = 1e-10
+  )
+  expect_equal(
+    res_ba[state_FIPS == "12" & edu == "No BA", sum(nDx)],
+    res_det[state_FIPS == "12" & edu != "College graduate", sum(nDx)],
+    tolerance = 1e-10
+  )
+})

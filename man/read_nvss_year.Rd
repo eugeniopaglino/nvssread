@@ -11,7 +11,9 @@ read_nvss_year(
   geo_filter = "residence",
   race_groups = "detailed",
   has_icd_filter = FALSE,
-  icd_source = "underlying"
+  icd_source = "underlying",
+  edu_adjust = TRUE,
+  edu_min_completeness = 0.8
 )
 }
 \arguments{
@@ -28,6 +30,11 @@ read_nvss_year(
 \item{has_icd_filter}{Logical. Whether an ICD inclusion filter is active.}
 
 \item{icd_source}{Character scalar ("underlying" or "any").}
+
+\item{edu_adjust}{Logical. Whether education misclassification adjustment is active.}
+
+\item{edu_min_completeness}{Numeric scalar in \code{[0, 1]} controlling
+occurrence-state completeness screening when \code{"edu"} is requested.}
 }
 \value{
 A data.table of raw extracted fields.

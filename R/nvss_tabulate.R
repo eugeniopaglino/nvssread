@@ -4,18 +4,22 @@
 #' filters to US residents (50 states + DC by default), optionally restricts to
 #' deaths matching a user-specified set of ICD-9 and/or ICD-10 codes (underlying
 #' cause only or any mention including Record-Axis contributing causes), cleans
-#' selected demographic, geographic, and cause-of-death variables (ICD-9 for
-#' 1989-1998; ICD-10 for 1999+), optionally harmonizes longitudinal county FIPS
-#' boundaries, reports missingness, optionally performs sequential proportional
-#' redistribution of missing values with fallback, and saves one CSV file per year.
+#' selected demographic, geographic, educational attainment, and cause-of-death
+#' variables (ICD-9 for 1989-1998; ICD-10 for 1999+), optionally harmonizes
+#' longitudinal county FIPS boundaries, reports missingness, optionally performs
+#' sequential proportional redistribution of missing values with fallback and
+#' Rostron (2010) education misclassification adjustment, and saves one CSV file
+#' per year.
 #'
 #' @param data_dir Path to the base directory containing NVSS data files.
 #' @param years Integer vector of data years to process (1989 onwards).
 #' @param vars Character vector of variables to tabulate by. Any subset of:
 #'   \code{"month"}, \code{"state"}, \code{"county"}, \code{"sex"}, \code{"age"},
-#'   \code{"race_eth"}, \code{"nativity"}, \code{"cod"}. \code{"year"} is always
-#'   included. Selecting \code{"county"} automatically includes \code{"state"} and
-#'   adds a 5-digit \code{FIPS_code} column.
+#'   \code{"race_eth"}, \code{"edu"}, \code{"nativity"}, \code{"cod"}.
+#'   \code{"year"} is always included. Selecting \code{"county"} automatically
+#'   includes \code{"state"} and adds a 5-digit \code{FIPS_code} column.
+#'   Selecting \code{"edu"} automatically restricts the tabulation to decedents
+#'   aged 25 years and older.
 #' @param age_type Character scalar: \code{"abridged"} (default) or \code{"single"}.
 #' @param age_top Optional integer top-coding threshold for age. Defaults to
 #'   \code{85L} for \code{"abridged"} (multiple of 5) and \code{100L} for
@@ -26,6 +30,33 @@
 #'   when \code{"race_eth"} is in \code{vars}: \code{"detailed"} (default),
 #'   \code{"wbh"} (NH White, NH Black, Hispanic, NH Other), or \code{"bw"}
 #'   (White, Black, Other including Hispanics).
+#' @param edu_groups Character scalar controlling educational attainment
+#'   categorization when \code{"edu"} is in \code{vars}: \code{"detailed"}
+#'   (default: \code{"Less than high school"}, \code{"High school graduate"},
+#'   \code{"Some college"}, \code{"College graduate"}) or \code{"ba"}
+#'   (\code{"No BA"}, \code{"BA+"}). Ignored if \code{"edu"} is not in
+#'   \code{vars}.
+#' @param edu_adjust Logical. If \code{TRUE} (default) and \code{"edu"} is in
+#'   \code{vars}, adjusts death counts for death-certificate education
+#'   misclassification using the sex-specific classification ratios in Rostron
+#'   et al. (2010), Table 4 (\code{\link{nvss_edu_ratios}}). Adjustments are
+#'   always computed at the granular 5-level education x sex x certificate-revision
+#'   level (5-level ratios for 1989 year-based records, 3-level ratios for 2003
+#'   degree-based records), rescaled within each non-education stratum to
+#'   strictly conserve total deaths, and then collapsed to \code{edu_groups}.
+#'   Note that multiplicative reweighting operates on observed non-zero
+#'   categories within each stratum, so very sparse strata containing deaths in
+#'   only a single education level remain unchanged after conservation rescaling.
+#' @param edu_min_completeness Numeric scalar in \code{[0, 1]} (default
+#'   \code{0.80}). When \code{"edu"} is in \code{vars} and
+#'   \code{edu_min_completeness > 0}, states whose education reporting among
+#'   deaths aged 25+ is below this completeness threshold on a
+#'   place-of-occurrence basis (evaluated prior to any ICD filter, following
+#'   NCHS and Rostron 2010) are automatically excluded with a warning (excluding
+#'   all residents of those states under \code{geo_filter = "residence"} so
+#'   population denominators can be matched cleanly). Excluded state-years are
+#'   attached to the return object as \code{attr(x, "edu_excluded_states")}.
+#'   Set to \code{0} to retain all states.
 #' @param harmonize_counties Logical. If \code{TRUE}, applies
 #'   \code{\link{nvss_county_crosswalk}} to harmonize county FIPS codes over
 #'   1989-present (including combining all Connecticut counties and 2022+
@@ -61,7 +92,9 @@
 #'
 #' @return If \code{return_data = TRUE}, a \code{data.table} combining all
 #'   processed years. Otherwise, invisibly returns a character vector of written
-#'   CSV file paths.
+#'   CSV file paths. When \code{"edu"} is included in \code{vars}, a
+#'   \code{data.table} of any excluded low-completeness state-years is attached
+#'   as \code{attr(result, "edu_excluded_states")}.
 #' @export
 nvss_tabulate <- function(
     data_dir,
@@ -71,6 +104,9 @@ nvss_tabulate <- function(
     age_top = NULL,
     race_type = c("single_multi", "bridged"),
     race_groups = c("detailed", "wbh", "bw"),
+    edu_groups = c("detailed", "ba"),
+    edu_adjust = TRUE,
+    edu_min_completeness = 0.80,
     harmonize_counties = FALSE,
     redistribute = TRUE,
     complete_grid = FALSE,
@@ -92,7 +128,7 @@ nvss_tabulate <- function(
     stop("Years prior to 1989 are not supported in nvssread.", call. = FALSE)
   }
   
-  valid_vars <- c("month", "state", "county", "sex", "age", "race_eth", "nativity", "cod")
+  valid_vars <- c("month", "state", "county", "sex", "age", "race_eth", "edu", "nativity", "cod")
   vars <- unique(as.character(vars))
   bad_vars <- setdiff(vars, valid_vars)
   if (length(bad_vars) > 0L) {
@@ -114,8 +150,25 @@ nvss_tabulate <- function(
   age_type    <- match.arg(age_type)
   race_type   <- match.arg(race_type)
   race_groups <- match.arg(race_groups)
+  edu_groups  <- match.arg(edu_groups)
   geo_filter  <- match.arg(geo_filter)
   icd_source  <- match.arg(icd_source)
+  
+  has_edu <- "edu" %in% vars
+  if (!is.logical(edu_adjust) || length(edu_adjust) != 1L || is.na(edu_adjust)) {
+    stop("'edu_adjust' must be TRUE or FALSE.", call. = FALSE)
+  }
+  if (!is.numeric(edu_min_completeness) || length(edu_min_completeness) != 1L ||
+      is.na(edu_min_completeness) || edu_min_completeness < 0 || edu_min_completeness > 1) {
+    stop("'edu_min_completeness' must be a single number between 0 and 1.", call. = FALSE)
+  }
+  
+  # Validate age_top against age 25+ restriction when 'edu' is requested
+  if (has_edu && ("age" %in% vars) && !is.null(age_top) && !is.infinite(age_top) && !is.na(age_top)) {
+    if (age_top < 25L) {
+      stop("When 'edu' is requested (restricted to ages 25+), 'age_top' must be >= 25.", call. = FALSE)
+    }
+  }
   
   # --- Validate optional ICD inclusion filter ---
   has_icd9  <- !is.null(icd9_codes)
@@ -206,6 +259,22 @@ nvss_tabulate <- function(
     }
   }
   
+  if (has_edu) {
+    message(sprintf(
+      "Note: 'edu' requested; restricting tabulation to decedents aged 25+ (edu_groups = '%s', edu_adjust = %s, edu_min_completeness = %.0f%%).",
+      edu_groups, edu_adjust, 100 * edu_min_completeness
+    ))
+    if (any(years < 2018L)) {
+      message(
+        "Note: Prior to 2018, states transitioned from the 1989 year-based to the ",
+        "2003 degree-based death certificate format, and several states did not ",
+        "report education in earlier years (e.g., GA pre-2009, RI pre-mid-2015, ",
+        "SD pre-2004, OK pre-1997, NY excl. NYC in 2015). Check ",
+        "attr(result, 'edu_excluded_states') to align population denominators."
+      )
+    }
+  }
+  
   if (("cod" %in% vars || has_icd_filter) && any(years <= 1998L) && any(years >= 1999L)) {
     message(
       "Note: Requested years span the 1998/1999 ICD-9 to ICD-10 transition. ",
@@ -221,8 +290,9 @@ nvss_tabulate <- function(
   states_dt <- nvss_states_lookup()
   us_fips   <- states_dt$state_FIPS
   
-  out_tables <- if (isTRUE(return_data)) vector("list", length(years)) else NULL
-  out_paths  <- character(length(years))
+  out_tables    <- if (isTRUE(return_data)) vector("list", length(years)) else NULL
+  out_paths     <- character(length(years))
+  excluded_list <- if (has_edu) vector("list", length(years)) else NULL
   
   for (idx in seq_along(years)) {
     yr <- years[[idx]]
@@ -230,9 +300,15 @@ nvss_tabulate <- function(
     message(sprintf("\n=== Processing NVSS year %d ===", yr))
     
     dt <- read_nvss_year(
-      file = file_path, year = yr, vars = vars,
-      geo_filter = geo_filter, race_groups = race_groups,
-      has_icd_filter = has_icd_filter, icd_source = icd_source
+      file                 = file_path,
+      year                 = yr,
+      vars                 = vars,
+      geo_filter           = geo_filter,
+      race_groups          = race_groups,
+      has_icd_filter       = has_icd_filter,
+      icd_source           = icd_source,
+      edu_adjust           = edu_adjust,
+      edu_min_completeness = edu_min_completeness
     )
     
     # Normalize 2-digit data year in 1989-1995 files (e.g., 89 -> 1989)
@@ -309,6 +385,102 @@ nvss_tabulate <- function(
       format(n_filtered, big.mark = ",")
     ))
     
+    # --- Education age 25+ restriction, cleaning, and occurrence completeness screen ---
+    # Evaluated BEFORE any optional ICD filter so state exclusion reflects the
+    # state's vital registration system rather than small-number cause noise.
+    if (has_edu) {
+      age_yrs_vec <- compute_age_years(dt$age_type, dt$age_val, year = yr)
+      dt <- dt[!is.na(age_yrs_vec) & age_yrs_vec >= 25L]
+      n_filtered <- nrow(dt)
+      message(sprintf(
+        "Kept after age 25+ restriction (for 'edu'): %s",
+        format(n_filtered, big.mark = ",")
+      ))
+      
+      edu_res <- clean_edu(
+        edu_1989 = dt$edu_1989,
+        edu_2003 = if ("edu_2003" %in% names(dt)) dt$edu_2003 else NULL,
+        edu_flag = if ("edu_flag" %in% names(dt)) dt$edu_flag else NULL,
+        year     = yr
+      )
+      dt[, edu      := edu_res$edu5]
+      dt[, .edu_rev := edu_res$rev]
+      rm(edu_res)
+      
+      excl_yr <- data.table::data.table(
+        year         = integer(0L),
+        state_FIPS   = character(0L),
+        state_abb    = character(0L),
+        n_occ_25plus = integer(0L),
+        pct_complete = numeric(0L)
+      )
+      
+      if (edu_min_completeness > 0 && nrow(dt) > 0L) {
+        if (occ_state_blank) {
+          if ("edu_flag" %in% names(dt)) {
+            no_item <- !is.na(dt$edu_flag) & trimws(dt$edu_flag) == "2"
+            n_no_item <- sum(no_item)
+            if (n_no_item > 0L) {
+              dt <- dt[!no_item]
+              n_filtered <- nrow(dt)
+              warning(
+                sprintf(
+                  "[%d] State codes are blank (public-use file); excluded %s records with edu_flag == '2' (no education item on certificate). State-level completeness screening and denominator matching require restricted files.",
+                  yr, format(n_no_item, big.mark = ",")
+                ),
+                call. = FALSE
+              )
+            }
+          }
+        } else {
+          occ_comp <- dt[state_occ_FIPS %chin% us_fips, .(
+            n_occ_25plus = .N,
+            n_known      = sum(!is.na(edu))
+          ), by = .(state_FIPS = state_occ_FIPS)]
+          occ_comp[, pct_complete := n_known / n_occ_25plus]
+          bad_states <- occ_comp[pct_complete < edu_min_completeness]
+          
+          if (nrow(bad_states) > 0L) {
+            bad_states[, state_abb := states_dt$state_abb[match(state_FIPS, states_dt$state_FIPS)]]
+            bad_states[, year := yr]
+            data.table::setorderv(bad_states, "state_FIPS")
+            excl_yr <- bad_states[, .(year, state_FIPS, state_abb, n_occ_25plus, pct_complete)]
+            
+            n_before_excl <- nrow(dt)
+            bad_fips <- excl_yr$state_FIPS
+            if (geo_filter == "residence") {
+              dt <- dt[!(state_res_FIPS %chin% bad_fips)]
+            } else if (geo_filter == "occurrence") {
+              dt <- dt[!(state_occ_FIPS %chin% bad_fips)]
+            } else {
+              dt <- dt[!(state_res_FIPS %chin% bad_fips) & !(state_occ_FIPS %chin% bad_fips)]
+            }
+            n_dropped_edu <- n_before_excl - nrow(dt)
+            n_filtered <- nrow(dt)
+            
+            st_summary <- sprintf(
+              "%s (%s: %.1f%%)",
+              excl_yr$state_abb, excl_yr$state_FIPS, 100 * excl_yr$pct_complete
+            )
+            warning(
+              sprintf(
+                "[%d] Excluded %d state(s) with < %.0f%% occurrence-basis education completeness (%s); removed %s deaths (ages 25+). Drop these same state(s) from population denominators for %d.",
+                yr,
+                nrow(excl_yr),
+                100 * edu_min_completeness,
+                paste(st_summary, collapse = ", "),
+                format(n_dropped_edu, big.mark = ","),
+                yr
+              ),
+              call. = FALSE
+            )
+          }
+        }
+      }
+      
+      excluded_list[[idx]] <- excl_yr
+    }
+    
     # --- Optional ICD cause-of-death inclusion filter ---
     if (has_icd_filter) {
       if (yr <= 1998L) {
@@ -340,8 +512,9 @@ nvss_tabulate <- function(
     }
     
     # --- Clean requested variables ---
-    tab_vars <- c("year")
+    tab_vars   <- c("year")
     age_levels <- NULL
+    edu_lvls   <- if (has_edu) edu_levels(edu_groups) else NULL
     
     if ("month" %in% vars) {
       dt[, month := data.table::fifelse(month %between% c(1L, 12L), as.integer(month), NA_integer_)]
@@ -367,13 +540,24 @@ nvss_tabulate <- function(
       tab_vars <- c(tab_vars, "county_FIPS")
     }
     
-    if ("sex" %in% vars) {
+    # Clean sex if requested OR needed internally for Rostron education adjustment
+    need_sex_internal <- has_edu && isTRUE(edu_adjust) && !("sex" %in% vars)
+    if ("sex" %in% vars || need_sex_internal) {
       dt[, sex := clean_sex(sex)]
-      tab_vars <- c(tab_vars, "sex")
+      if ("sex" %in% vars) {
+        tab_vars <- c(tab_vars, "sex")
+      }
     }
     
     if ("age" %in% vars) {
-      cleaned_age <- clean_age(dt$age_type, dt$age_val, year = yr, mode = age_type, age_top = age_top)
+      age_min_val <- if (has_edu) 25L else 0L
+      cleaned_age <- clean_age(
+        dt$age_type, dt$age_val,
+        year    = yr,
+        mode    = age_type,
+        age_top = age_top,
+        age_min = age_min_val
+      )
       age_levels <- attr(cleaned_age, "age_levels")
       dt[, age := as.character(cleaned_age)]
       tab_vars <- c(tab_vars, "age")
@@ -393,6 +577,20 @@ nvss_tabulate <- function(
         race_groups     = race_groups
       )]
       tab_vars <- c(tab_vars, "race_eth")
+    }
+    
+    if (has_edu) {
+      tab_vars <- c(tab_vars, "edu")
+      if (n_filtered > 0L) {
+        n_rev89 <- sum(dt$.edu_rev == "1989", na.rm = TRUE)
+        n_rev03 <- sum(dt$.edu_rev == "2003", na.rm = TRUE)
+        n_revna <- sum(is.na(dt$.edu_rev))
+        rev_parts <- character(0L)
+        if (n_rev89 > 0L) rev_parts <- c(rev_parts, sprintf("1989 = %.1f%%", 100 * n_rev89 / n_filtered))
+        if (n_rev03 > 0L) rev_parts <- c(rev_parts, sprintf("2003 = %.1f%%", 100 * n_rev03 / n_filtered))
+        if (n_revna > 0L) rev_parts <- c(rev_parts, sprintf("no item = %.1f%%", 100 * n_revna / n_filtered))
+        message("Education certificate format: ", paste(rev_parts, collapse = " | "))
+      }
     }
     
     if ("nativity" %in% vars) {
@@ -418,18 +616,41 @@ nvss_tabulate <- function(
       message("Missing values: ", paste(miss_parts, collapse = " | "))
     }
     
+    # --- Build working tabulation columns (retain 5-level edu, sex, and .edu_rev for adjustment) ---
+    work_tab_vars <- tab_vars
+    if (has_edu && isTRUE(edu_adjust)) {
+      if (need_sex_internal) {
+        work_tab_vars <- c(work_tab_vars, "sex")
+      }
+      work_tab_vars <- c(work_tab_vars, ".edu_rev")
+    }
+    
     # --- Aggregate raw counts ---
-    tbl <- dt[, .(nDx = as.numeric(.N)), by = tab_vars]
+    tbl <- dt[, .(nDx = as.numeric(.N)), by = work_tab_vars]
     rm(dt)
     
     # --- Optional sequential redistribution ---
     if (isTRUE(redistribute)) {
-      tbl <- redistribute_deaths(tbl, tab_vars = tab_vars)
+      tbl <- redistribute_deaths(tbl, tab_vars = work_tab_vars)
+    }
+    
+    # --- Optional Rostron (2010) education misclassification adjustment + collapse ---
+    if (has_edu) {
+      if (isTRUE(edu_adjust)) {
+        tbl <- adjust_edu_counts(tbl, tab_vars = work_tab_vars)
+      }
+      tbl[, edu := collapse_edu(edu, edu_groups = edu_groups)]
+      tbl <- tbl[, .(nDx = sum(nDx)), by = tab_vars]
     }
     
     # --- Optional grid completion ---
     if (isTRUE(complete_grid)) {
-      tbl <- expand_table_grid(tbl, tab_vars = tab_vars, age_levels = age_levels)
+      tbl <- expand_table_grid(
+        tbl,
+        tab_vars   = tab_vars,
+        age_levels = age_levels,
+        edu_levels = edu_lvls
+      )
     }
     
     # --- Add 5-digit FIPS_code if county is present ---
@@ -442,14 +663,18 @@ nvss_tabulate <- function(
     }
     
     # --- Sort cleanly ---
+    sort_cols <- tab_vars
     if ("age" %in% tab_vars && !is.null(age_levels)) {
       tbl[, .age_ord := match(age, age_levels)]
-      sort_cols <- replace(tab_vars, tab_vars == "age", ".age_ord")
-      data.table::setorderv(tbl, sort_cols, na.last = TRUE)
-      tbl[, .age_ord := NULL]
-    } else {
-      data.table::setorderv(tbl, tab_vars, na.last = TRUE)
+      sort_cols <- replace(sort_cols, sort_cols == "age", ".age_ord")
     }
+    if ("edu" %in% tab_vars && !is.null(edu_lvls)) {
+      tbl[, .edu_ord := match(edu, edu_lvls)]
+      sort_cols <- replace(sort_cols, sort_cols == "edu", ".edu_ord")
+    }
+    data.table::setorderv(tbl, sort_cols, na.last = TRUE)
+    if (".age_ord" %in% names(tbl)) tbl[, .age_ord := NULL]
+    if (".edu_ord" %in% names(tbl)) tbl[, .edu_ord := NULL]
     
     if ("FIPS_code" %in% names(tbl)) {
       other_after <- setdiff(names(tbl), c(tab_vars, "FIPS_code", "nDx"))
@@ -475,16 +700,25 @@ nvss_tabulate <- function(
     }
   }
   
+  excluded_dt <- if (has_edu) data.table::rbindlist(excluded_list, use.names = TRUE) else NULL
+  
   if (isTRUE(return_data)) {
-    return(data.table::rbindlist(out_tables, use.names = TRUE, fill = TRUE))
+    res <- data.table::rbindlist(out_tables, use.names = TRUE, fill = TRUE)
+    if (has_edu) {
+      attr(res, "edu_excluded_states") <- excluded_dt
+    }
+    return(res)
   }
   
+  if (has_edu) {
+    attr(out_paths, "edu_excluded_states") <- excluded_dt
+  }
   invisible(out_paths)
 }
 
 #' Expand observed table to full Cartesian grid (preserving observed state-county pairs)
 #' @keywords internal
-expand_table_grid <- function(tbl, tab_vars, age_levels = NULL) {
+expand_table_grid <- function(tbl, tab_vars, age_levels = NULL, edu_levels = NULL) {
   if (nrow(tbl) == 0L) return(tbl)
   
   has_geo_pair <- all(c("state_FIPS", "county_FIPS") %in% tab_vars)
@@ -494,6 +728,9 @@ expand_table_grid <- function(tbl, tab_vars, age_levels = NULL) {
     if (v == "age" && !is.null(age_levels)) {
       has_na <- anyNA(tbl$age)
       if (has_na) c(age_levels, NA_character_) else age_levels
+    } else if (v == "edu" && !is.null(edu_levels)) {
+      has_na <- anyNA(tbl$edu)
+      if (has_na) c(edu_levels, NA_character_) else edu_levels
     } else {
       sort(unique(tbl[[v]]), na.last = TRUE)
     }

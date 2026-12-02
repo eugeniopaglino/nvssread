@@ -13,6 +13,7 @@ get_nvss_layout <- function(year) {
   # - Official FIPS state/county codes live at 119-128 (occurrence 119-120,
   #   residence state 124-125, residence county 126-128).
   # - Data year is 2-digit at 1-2 in 1989-1995, and 4-digit at 115-118 in 1996-2002.
+  # - Education (1989 detail, years completed 00-17, 99=NS) lives at 52-53.
   # - Record-Axis conditions live at 341-440 (20 slots x 5 bytes: pos 1-4 = code,
   #   pos 5 = Nature-of-Injury flag in 1989-1998 ICD-9, blank in 1999-2002 ICD-10).
   if (year <= 2002L) {
@@ -30,6 +31,7 @@ get_nvss_layout <- function(year) {
       county_residence = list(start = 126L, end = 128L, type = "c"),
       birth_place      = list(start =  78L, end =  79L, type = "c"),
       resident_status  = list(start =  20L, end =  20L, type = "c"),
+      edu_1989         = list(start =  52L, end =  53L, type = "c"),
       sex              = list(start =  59L, end =  59L, type = "c"),
       age_type         = list(start =  64L, end =  64L, type = "i"),
       age_val          = list(start =  65L, end =  66L, type = "i"),
@@ -58,8 +60,10 @@ get_nvss_layout <- function(year) {
   }
   
   # 2003 onwards All-County Mortality Layout
-  # Record-Axis conditions live at 344-443 (20 slots x 5 bytes; pos 1-4 = ICD-10
-  # code, pos 5 = blank or maternal pregnancy-checkbox flag).
+  # - Education: 1989 revision at 61-62 (populated through 2017), 2003 revision
+  #   at 63 (1-8, 9=unknown), reporting flag at 64 (0=1989, 1=2003, 2=no item).
+  # - Record-Axis conditions live at 344-443 (20 slots x 5 bytes; pos 1-4 = ICD-10
+  #   code, pos 5 = blank or maternal pregnancy-checkbox flag).
   layout <- list(
     year             = list(start = 102L, end = 105L, type = "i"),
     month            = list(start =  65L, end =  66L, type = "i"),
@@ -68,6 +72,9 @@ get_nvss_layout <- function(year) {
     county_residence = list(start =  35L, end =  37L, type = "c"),
     birth_place      = list(start =  59L, end =  60L, type = "c"),
     resident_status  = list(start =  20L, end =  20L, type = "c"),
+    edu_1989         = list(start =  61L, end =  62L, type = "c"),
+    edu_2003         = list(start =  63L, end =  63L, type = "c"),
+    edu_flag         = list(start =  64L, end =  64L, type = "c"),
     sex              = list(start =  69L, end =  69L, type = "c"),
     age_type         = list(start =  70L, end =  70L, type = "i"),
     age_val          = list(start =  71L, end =  73L, type = "i"),
@@ -99,7 +106,9 @@ get_nvss_layout <- function(year) {
 required_raw_fields <- function(vars, year, geo_filter = "residence",
                                 race_groups = "detailed",
                                 has_icd_filter = FALSE,
-                                icd_source = "underlying") {
+                                icd_source = "underlying",
+                                edu_adjust = TRUE,
+                                edu_min_completeness = 0.80) {
   fields <- c("year")
   
   if (geo_filter %in% c("residence", "both")) {
@@ -122,6 +131,19 @@ required_raw_fields <- function(vars, year, geo_filter = "residence",
   }
   if ("age" %in% vars) {
     fields <- c(fields, "age_type", "age_val")
+  }
+  if ("edu" %in% vars) {
+    # Education is restricted to ages 25+, so age fields are always needed
+    fields <- c(fields, "age_type", "age_val", "edu_1989")
+    if (year >= 2003L) {
+      fields <- c(fields, "edu_2003", "edu_flag")
+    }
+    if (isTRUE(edu_adjust)) {
+      fields <- c(fields, "sex")
+    }
+    if (edu_min_completeness > 0) {
+      fields <- c(fields, "state_occurrence")
+    }
   }
   if ("nativity" %in% vars) {
     fields <- c(fields, "birth_place")

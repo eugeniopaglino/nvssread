@@ -5,7 +5,7 @@
 [![Validate Public NVSS vs CDC WONDER](https://github.com/eugeniopaglino/nvssread/actions/workflows/validate-public-nvss.yaml/badge.svg)](https://github.com/eugeniopaglino/nvssread/actions/workflows/validate-public-nvss.yaml)
 <!-- badges: end -->
 
-`nvssread` reads fixed-width National Vital Statistics System (NVSS) All-County mortality microdata files (**1989 onwards**), optionally filters records by user-specified ICD-9 and/or ICD-10 codes (underlying cause or any Record-Axis multiple-cause mention), cleans and harmonizes demographic, geographic, and cause-of-death (ICD-9 and ICD-10) variables, optionally harmonizes longitudinal county FIPS boundaries and performs sequential proportional redistribution of missing values, and exports one tabulated CSV file per year.
+`nvssread` reads fixed-width National Vital Statistics System (NVSS) All-County mortality microdata files (**1989 onwards**), optionally filters records by user-specified ICD-9 and/or ICD-10 codes (underlying cause or any Record-Axis multiple-cause mention), cleans and harmonizes demographic, geographic, educational attainment, and cause-of-death (ICD-9 and ICD-10) variables, optionally harmonizes longitudinal county FIPS boundaries, adjusts education counts for death-certificate misclassification, performs sequential proportional redistribution of missing values, and exports one tabulated CSV file per year.
 
 The package is built around a single main function—`nvss_tabulate()`—so researchers without direct server access can send an exact function call to the server operator to generate reproducible death tables.
 
@@ -20,7 +20,7 @@ Install from GitHub using `remotes` or `devtools`:
 remotes::install_github("eugeniopaglino/nvssread")
 
 # Specific tagged release (recommended for reproducibility)
-remotes::install_github("eugeniopaglino/nvssread@v0.2.0")
+remotes::install_github("eugeniopaglino/nvssread@v0.3.0")
 
 # Or install from a local package folder:
 devtools::install("path/to/nvssread")
@@ -69,6 +69,25 @@ nvss_tabulate(
 )
 ```
 
+### Tabulating by Educational Attainment (Ages 25+)
+
+Include `"edu"` in `vars` to extract deaths for adults aged 25+ across both the 1989 year-based and 2003 degree-based certificate formats, with Rostron et al. (2010) misclassification adjustment enabled by default (`edu_adjust = TRUE`):
+
+```r
+edu_dt <- nvss_tabulate(
+  data_dir             = "/path/to/restricted/nvss",
+  years                = 2000:2024,
+  vars                 = c("state", "sex", "age", "edu"),
+  edu_groups           = "detailed", # "detailed" (4 categories) or "ba" ("No BA" / "BA+")
+  edu_adjust           = TRUE,       # Rostron (2010) Table 4 adjustment w/ conserved totals
+  edu_min_completeness = 0.80,       # Exclude state-years with <80% reporting
+  output_dir           = "/path/to/outputs/edu_deaths"
+)
+
+# Inspect any state-years excluded due to <80% education reporting
+attr(edu_dt, "edu_excluded_states")
+```
+
 ### Filtering by Specific ICD Codes (Underlying or Contributing)
 
 To extract deaths matching a specific set of ICD-9 and/or ICD-10 codes—either as the underlying cause (`icd_source = "underlying"`) or anywhere in the Record-Axis multiple-cause fields (`icd_source = "any"`)—supply `icd9_codes` (for 1989–1998) and/or `icd10_codes` (for 1999+). Both 3-character prefixes and 4-character codes are supported:
@@ -88,9 +107,10 @@ heat_dt <- nvss_tabulate(
 ```
 
 **Exported functions:**
-- `nvss_tabulate()` — main reader, ICD filter, cleaner, redistributor, and annual CSV exporter.
+- `nvss_tabulate()` — main reader, ICD filter, cleaner, redistributor, education adjuster, and annual CSV exporter.
 - `nvss_cod_groups()` — returns the 27 harmonized cause-of-death category names.
 - `nvss_county_crosswalk()` — returns the longitudinal US county FIPS crosswalk (`1989–present`) used when `harmonize_counties = TRUE`, so researchers can apply identical county groupings to Census/population denominator files.
+- `nvss_edu_ratios()` — returns the sex- and format-specific education misclassification ratios and standard errors from Rostron et al. (2010), Table 4.
 
 ---
 
@@ -105,6 +125,9 @@ heat_dt <- nvss_tabulate(
 | `age_top` | `NULL` | Open-ended age threshold. Defaults to `85` for `"abridged"` (must be a multiple of 5) and `100` for `"single"`. Pass `Inf` or `NA` to disable top-coding for single-year age. |
 | `race_type` | `"single_multi"` | `"single_multi"` (keeps `"NH Multiple/Other"` separate via Race Recode 40 for 2012+) or `"bridged"` (bridged/single-race categories for 1989–2020). |
 | `race_groups` | `"detailed"` | Grouping scheme when `"race_eth"` is requested: `"detailed"` (all 5–6 groups), `"wbh"` (`NH White`, `NH Black`, `Hispanic`, `NH Other`), or `"bw"` (`White`, `Black`, `Other`, including Hispanics). |
+| `edu_groups` | `"detailed"` | Grouping scheme when `"edu"` is requested: `"detailed"` (`Less than high school`, `High school graduate`, `Some college`, `College graduate`) or `"ba"` (`No BA`, `BA+`). |
+| `edu_adjust` | `TRUE` | If `TRUE` and `"edu"` is in `vars`, adjusts death counts for death-certificate education misclassification using Rostron et al. (2010), Table 4 (`nvss_edu_ratios()`), computed at the granular 5-level education × sex × revision level with conserved stratum death totals before collapsing to `edu_groups`. |
+| `edu_min_completeness` | `0.80` | Minimum occurrence-basis education completeness (among deaths aged 25+) required for a state-year to be included when `"edu"` is requested. State-years below this threshold are excluded with a warning (removing residents of those states under `geo_filter = "residence"`) and attached as `attr(result, "edu_excluded_states")`. Set to `0` to retain all states. |
 | `harmonize_counties` | `FALSE` | If `TRUE`, applies `nvss_county_crosswalk()` to harmonize historical county FIPS changes across 1989–present (including combining all Connecticut counties and 2022+ planning regions into `"09900"`). |
 | `redistribute` | `TRUE` | If `TRUE`, sequentially redistributes missing values proportionally with coarser-stratum fallback. Missing counts are always printed to the console regardless of this setting. |
 | `complete_grid` | `FALSE` | If `TRUE`, expands the table to include zero-death rows (`nDx = 0`) for all combinations of observed levels (preserving only observed state–county pairs). Keep `FALSE` for high-dimensional tables to avoid huge CSVs. |
@@ -130,12 +153,13 @@ Pass any combination of these names to `vars`:
 | `"state"` | `state_FIPS` | 2-digit character FIPS (`"01"`–`"56"`, 50 states + DC; read from numeric FIPS in 1989–2002 and postal abbreviations in 2003+) | Non-US / unknown → `NA` (excluded when `geo_filter = "residence"`) |
 | `"county"` | `state_FIPS`, `county_FIPS`, `FIPS_code` | Automatically adds `"state"`. `county_FIPS` is 3-digit within state; `FIPS_code` is 5-digit `state_FIPS + county_FIPS`. | `"000"`, `"999"`, blank → `NA` |
 | `"sex"` | `sex` | `"Male"`, `"Female"` (handles `1`/`2` in 1989–2002 and `M`/`F` in 2003+) | Anything else → `NA` |
-| `"age"` | `age` | **Abridged:** `"00-00"`, `"01-04"`, `"05-09"`, ..., `"{age_top}+"` (default `"85+"`). **Single:** `"0"`, `"1"`, ..., `"{age_top}+"` (default `"100+"`). Handles 3-digit Detail Age (1989–2002, incl. centenarians `1`+`00–99`) and 4-digit Detail Age (2003+); infant units map to `0`. | Unit `9` or value `999` with unit `1` → `NA` |
+| `"age"` | `age` | **Abridged:** `"00-00"`, `"01-04"`, `"05-09"`, ..., `"{age_top}+"` (default `"85+"`; starts at `"25-29"` when `"edu"` is requested). **Single:** `"0"`, `"1"`, ..., `"{age_top}+"` (default `"100+"`; starts at `"25"` when `"edu"` is requested). Handles 3-digit Detail Age (1989–2002, incl. centenarians `1`+`00–99`) and 4-digit Detail Age (2003+); infant units map to `0`. | Unit `9` or value `999` with unit `1` → `NA` |
 | `"race_eth"` | `race_eth` | `"Hispanic"`, `"NH White"`, `"NH Black"`, `"NH API"`, `"NH AIAN"`, and (under `single_multi` in 2012+ or code `09` in 1989–1991) `"NH Multiple/Other"` (or collapsed per `race_groups`). | Unknown Hispanic origin (`99` in 1989–2002; `996`–`999` in 2003+) or missing race → `NA` |
+| `"edu"` | `edu` | Automatically restricts to **ages 25+**. **`"detailed"`:** `"Less than high school"`, `"High school graduate"`, `"Some college"`, `"College graduate"`. **`"ba"`:** `"No BA"`, `"BA+"`. Harmonizes 1989 year-based (`00`–`17`) and 2003 degree-based (`1`–`8`) formats and applies Rostron (2010) misclassification adjustment when `edu_adjust = TRUE`. | `"99"` (1989), `"9"` (2003), `edu_flag == "2"`, or blank → `NA` (low-completeness state-years excluded when `edu_min_completeness > 0`) |
 | `"nativity"` | `nativity` | `"US-born"` (50 states + DC), `"US Territory"` (`PR`, `VI`, `GU`, `AS`, `MP`), `"Foreign-born"` (all other countries). Handles numeric NCHS birth-state codes (1989–2002) and postal recodes (2003+). | `"99"` (1989–2002), `"ZZ"` (2003+), or blank → `NA` |
 | `"cod"` | `cod` | 27 mutually exclusive cause-of-death groups harmonized across ICD-9 (1989–1998) and ICD-10 (1999+). Run `nvss_cod_groups()` to list them. | Blank or invalid ICD code → `NA` |
 
-The death count column is always named **`nDx`** (numeric; may contain fractional values when `redistribute = TRUE`).
+The death count column is always named **`nDx`** (numeric; may contain fractional values when `redistribute = TRUE` or `edu_adjust = TRUE`).
 
 ---
 
@@ -154,8 +178,8 @@ The death count column is always named **`nDx`** (numeric; may contain fractiona
 
 - Every run prints the exact count and percentage of missing records per requested variable before aggregation.
 - When `redistribute = TRUE`, missing values are redistributed sequentially in the order:
-  `month` → `sex` → `county_FIPS` → `cod` → `age` → `race_eth` → `nativity`.
-- **Zero-denominator fallback:** If a stratum with missing values has zero known deaths for the variable being redistributed (`D == 0`), weights are automatically borrowed from progressively coarser strata (dropping `county_FIPS` → `month` → `cod` → `nativity` → `race_eth` → `age` → `sex` → `state_FIPS`) while keeping the redistributed deaths in their original non-missing stratum. When redistributing `county_FIPS`, `state_FIPS` is never dropped so unknown-county deaths stay within their state of residence. Total deaths are strictly conserved.
+  `month` → `sex` → `county_FIPS` → `cod` → `age` → `race_eth` → `nativity` → `edu`.
+- **Zero-denominator fallback:** If a stratum with missing values has zero known deaths for the variable being redistributed (`D == 0`), weights are automatically borrowed from progressively coarser strata (dropping `county_FIPS` → `month` → `cod` → `nativity` → `race_eth` → `edu` → `age` → `sex` → `state_FIPS`) while keeping the redistributed deaths in their original non-missing stratum. When redistributing `county_FIPS`, `state_FIPS` is never dropped so unknown-county deaths stay within their state of residence. Total deaths are strictly conserved.
 
 ### 3. Longitudinal County FIPS Harmonization (`1989–present`)
 
@@ -213,7 +237,16 @@ Underlying cause of death (`ICD-9` at positions 142–145 for 1989–1998; `ICD-
 - **ICD-9 External vs. Nature-of-Injury disambiguation:** On 1989–1998 tapes, NCHS omits the leading `"E"` from external causes and uses Position 5 of each 5-byte Record-Axis slot as a Nature-of-Injury flag (`1` = Nature-of-Injury `800–999`, `0` = all other codes including `E800–E999`). Supplying `"E900"` / `"E901"` vs. `"992"` / `"991"` (or `"N992"` / `"N991"`) ensures external and Nature-of-Injury codes never collide. For 1999+ ICD-10 Record-Axis slots, only Positions 1–4 are read so the Position 5 pregnancy-checkbox flag never interferes with matching.
 - **Transition enforcement & redistribution:** When filtering across the 1998/1999 transition, both `icd9_codes` and `icd10_codes` must be supplied. Filtering runs before aggregation and missing-value redistribution, so missing demographics are redistributed using the observed distribution of the filtered cause subset.
 
-### 6. Reading Output CSVs Back Into R
+### 6. Educational Attainment Harmonization & Misclassification Adjustment
+
+- **Age 25+ restriction & categories:** Whenever `"edu"` is included in `vars`, records are automatically restricted to decedents aged **25 years and older** (following Rostron et al., 2010 and GBD US Health Disparities Collaborators, 2025). Under `edu_groups = "detailed"`, codes map to `"Less than high school"` (grades `00`–`11` or 2003 codes `1`–`2`), `"High school graduate"` (`12` or code `3`, including GED/equivalency), `"Some college"` (`13`–`15` or codes `4`–`5`, including associate degrees), and `"College graduate"` (`16`–`17` or codes `6`–`8`, including graduate/professional degrees). Under `edu_groups = "ba"`, categories collapse to `"No BA"` and `"BA+"`.
+- **1989 vs. 2003 death certificate transition & non-reporting states:** Between 2003 and 2017, states transitioned asynchronously from the 1989 year-based format (`edu_flag == "0"`, positions `61–62`) to the 2003 degree-based format (`edu_flag == "1"`, position `63`), while some states lacked an education item or had incomplete reporting in earlier years (e.g., GA pre-2009, RI pre-mid-2015, SD pre-2004, OK pre-1997, KY in the 1990s, NY outside NYC in 2015). By default (`edu_min_completeness = 0.80`), `nvss_tabulate()` screens completeness on a **place-of-occurrence** basis among deaths aged 25+ (prior to any ICD filter) and excludes residents of states below 80% completeness (under `geo_filter = "residence"`), attaching the excluded state-years as `attr(result, "edu_excluded_states")` so population denominators can drop the exact same states.
+- **Misclassification adjustment (`edu_adjust = TRUE`):** Death-certificate education is frequently misreported by funeral directors (most notably overreporting high-school completion among decedents with less than high school). Following Rostron et al. (2010, p. 5 & Table 4; `nvss_edu_ratios()`), adjustments are always applied at the granular **5-level education × sex × certificate-revision** level (even if `"sex"` is omitted from `vars` or `edu_groups = "ba"` is chosen):
+  - **1989 year-based records:** Multiplied by Rostron's 5-level classification ratios (Females: `1.23`, `0.81`, `1.09`, `0.91`, `0.80`; Males: `1.17`, `0.82`, `1.16`, `0.97`, `0.84`), which simultaneously adjust for misreporting and year-vs-degree classification differences.
+  - **2003 degree-based records:** Multiplied by Rostron's 3-level classification ratios (Females: `1.23`, `0.81`, `1.00`; Males: `1.17`, `0.82`, `1.03` across *Some college*, *Bachelor's*, and *Graduate*), avoiding double-adjustment for year-vs-degree differences.
+  - Adjusted counts are rescaled within each non-education stratum so stratum death totals are strictly conserved before collapsing to `edu_groups`.
+
+### 7. Reading Output CSVs Back Into R
 
 Always read FIPS columns as **character** so leading zeros (e.g., `"01"`, `"06037"`) are preserved:
 
@@ -271,21 +304,24 @@ Researchers who need custom tables from the restricted server can copy, edit, an
 library(nvssread)
 
 nvss_tabulate(
-  data_dir           = SERVER_DATA_DIR, # filled in by server operator
-  years              = 1989:2024,
+  data_dir             = SERVER_DATA_DIR, # filled in by server operator
+  years                = 1989:2024,
   vars               = c("state", "county", "sex", "age", "race_eth", "cod"),
-  age_type           = "abridged",      # "abridged" or "single"
-  age_top            = 85,              # e.g., 85, 95, 100 (or Inf for un-top-coded single)
-  race_type          = "single_multi",  # "single_multi" or "bridged"
-  race_groups        = "detailed",      # "detailed", "wbh", or "bw"
-  harmonize_counties = TRUE,            # TRUE (consistent 1989+ boundaries) or FALSE (raw FIPS)
-  redistribute       = TRUE,            # TRUE (proportional w/ fallback) or FALSE (keep NAs)
-  complete_grid      = FALSE,           # TRUE only for lower-dimensional tables
-  geo_filter         = "residence",     # "residence", "occurrence", or "both"
-  icd9_codes         = NULL,            # optional ICD-9 filter for <=1998 (e.g., c("E900", "992"))
-  icd10_codes        = NULL,            # optional ICD-10 filter for >=1999 (e.g., c("X30", "T67"))
-  icd_source         = "underlying",    # "underlying" or "any" (includes Record-Axis contributing)
-  output_dir         = SERVER_OUT_DIR   # filled in by server operator
+  age_type             = "abridged",      # "abridged" or "single"
+  age_top              = 85,              # e.g., 85, 95, 100 (or Inf for un-top-coded single)
+  race_type            = "single_multi",  # "single_multi" or "bridged"
+  race_groups          = "detailed",      # "detailed", "wbh", or "bw"
+  edu_groups           = "detailed",      # "detailed" (4-cat) or "ba" (2-cat) when "edu" in vars
+  edu_adjust           = TRUE,            # TRUE (Rostron 2010 Table 4) or FALSE (unadjusted)
+  edu_min_completeness = 0.80,            # min occurrence completeness for "edu" (0 to disable)
+  harmonize_counties   = TRUE,            # TRUE (consistent 1989+ boundaries) or FALSE (raw FIPS)
+  redistribute         = TRUE,            # TRUE (proportional w/ fallback) or FALSE (keep NAs)
+  complete_grid        = FALSE,           # TRUE only for lower-dimensional tables
+  geo_filter           = "residence",     # "residence", "occurrence", or "both"
+  icd9_codes           = NULL,            # optional ICD-9 filter for <=1998 (e.g., c("E900", "992"))
+  icd10_codes          = NULL,            # optional ICD-10 filter for >=1999 (e.g., c("X30", "T67"))
+  icd_source           = "underlying",    # "underlying" or "any" (includes Record-Axis contributing)
+  output_dir           = SERVER_OUT_DIR   # filled in by server operator
 )
 ```
 
@@ -293,5 +329,5 @@ nvss_tabulate(
 
 ## Companion Package & Status
 
-- **Supported now:** 1989–2024+ NVSS All-County files (1989–1995, 1996–1998, 1999–2002, and 2003+ layouts), ICD-9 and ICD-10 cause-of-death harmonization, custom underlying/Record-Axis ICD filtering, and longitudinal county FIPS harmonization.
+- **Supported now:** 1989–2024+ NVSS All-County files (1989–1995, 1996–1998, 1999–2002, and 2003+ layouts), educational attainment harmonization & Rostron (2010) misclassification adjustment, ICD-9 and ICD-10 cause-of-death harmonization, custom underlying/Record-Axis ICD filtering, and longitudinal county FIPS harmonization.
 - **Population denominators:** Public population denominators in a matching schema (SEER, Census PEP, and IPUMS) are maintained separately in the companion `nvsspop` package so researchers can generate denominators locally without server access.

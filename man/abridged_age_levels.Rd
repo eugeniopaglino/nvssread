@@ -2,11 +2,11 @@
 % Please edit documentation in R/clean_vars.R
 \name{abridged_age_levels}
 \alias{abridged_age_levels}
-\title{Build ordered abridged age labels up to age_top+}
+\title{Build ordered abridged age labels from age_min up to age_top+}
 \usage{
-abridged_age_levels(age_top = 85L)
+abridged_age_levels(age_top = 85L, age_min = 0L)
 }
 \description{
-Build ordered abridged age labels up to age_top+
+Build ordered abridged age labels from age_min up to age_top+
 }
 \keyword{internal}

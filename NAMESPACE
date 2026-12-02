@@ -2,6 +2,7 @@
 
 export(nvss_cod_groups)
 export(nvss_county_crosswalk)
+export(nvss_edu_ratios)
 export(nvss_tabulate)
 importFrom(data.table,"%between%")
 importFrom(data.table,"%chin%")

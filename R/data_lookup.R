@@ -186,3 +186,68 @@ nvss_county_crosswalk <- function() {
   xw[, harmonized_county_FIPS := substr(harmonized_FIPS, 3L, 5L)]
   xw[]
 }
+
+#' Education misclassification ratios from Rostron et al. (2010), Table 4
+#'
+#' Returns the sex-specific classification ratios (Current Population Survey
+#' deaths divided by death certificate deaths) and standard errors published in
+#' Rostron BL, Boies JL, Arias E (2010), \emph{Education Reporting and
+#' Classification on Death Certificates in the United States}, Vital and Health
+#' Statistics Series 2, No. 151, Table 4 (NLMS 1992--1998 cohorts, ages 25+).
+#'
+#' When \code{edu_adjust = TRUE} in \code{\link{nvss_tabulate}}, the
+#' \code{"5level"} ratios are applied to records recorded under the 1989
+#' year-based death certificate format (adjusting simultaneously for
+#' misreporting and year-vs-degree differences), and the \code{"3level"} ratios
+#' are applied to records recorded under the 2003 degree-based format (applying
+#' the \code{"More than high school"} ratio to \code{"Some college"},
+#' \code{"Bachelor's degree"}, and \code{"Graduate degree"}), following Rostron
+#' et al. (2010, p. 5) and GBD US Health Disparities Collaborators (2025).
+#'
+#' @return A \code{data.table} with columns \code{scheme} (\code{"5level"} or
+#'   \code{"3level"}), \code{edu_level}, \code{sex}, \code{ratio}, and \code{se}.
+#' @export
+nvss_edu_ratios <- function() {
+  data.table::data.table(
+    scheme = c(
+      rep("5level", 10L),
+      rep("3level", 6L)
+    ),
+    edu_level = c(
+      rep(
+        c(
+          "Less than high school",
+          "High school graduate",
+          "Some college",
+          "Bachelor's degree",
+          "Graduate degree"
+        ),
+        2L
+      ),
+      rep(
+        c(
+          "Less than high school",
+          "High school graduate",
+          "More than high school"
+        ),
+        2L
+      )
+    ),
+    sex = c(
+      rep("Female", 5L), rep("Male", 5L),
+      rep("Female", 3L), rep("Male", 3L)
+    ),
+    ratio = c(
+      1.23, 0.81, 1.09, 0.91, 0.80,
+      1.17, 0.82, 1.16, 0.97, 0.84,
+      1.23, 0.81, 1.00,
+      1.17, 0.82, 1.03
+    ),
+    se = c(
+      0.021, 0.017, 0.041, 0.047, 0.066,
+      0.018, 0.018, 0.043, 0.043, 0.038,
+      0.021, 0.017, 0.021,
+      0.018, 0.018, 0.018
+    )
+  )
+}

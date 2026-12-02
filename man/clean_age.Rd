@@ -9,7 +9,8 @@ clean_age(
   age_val,
   year = 2003L,
   mode = c("abridged", "single"),
-  age_top = NULL
+  age_top = NULL,
+  age_min = 0L
 )
 }
 \description{

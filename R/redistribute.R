@@ -26,9 +26,18 @@ redistribute_single_var <- function(dt, target_var, tab_vars) {
   # Fallback order: relax finest/sparsest conditioning dimensions first.
   # Always keep 'year'. When redistributing 'county_FIPS', lock 'state_FIPS' so
   # unknown-county deaths stay strictly within their state of residence.
-  drop_order <- c("county_FIPS", "month", "cod", "nativity", "race_eth", "age", "sex", "state_FIPS")
+  # When redistributing '.edu_rev', do not condition on 'edu' because rows with
+  # missing '.edu_rev' also have missing 'edu'.
+  drop_order <- c(
+    "county_FIPS", "month", "cod", "nativity", "race_eth",
+    "edu", "age", "sex", ".edu_rev", "state_FIPS"
+  )
   if (target_var == "county_FIPS") {
     drop_order <- setdiff(drop_order, "state_FIPS")
+  }
+  if (target_var == ".edu_rev") {
+    other_vars <- setdiff(other_vars, "edu")
+    drop_order <- setdiff(drop_order, "edu")
   }
   drop_order <- intersect(drop_order, other_vars)
   
@@ -123,7 +132,10 @@ redistribute_single_var <- function(dt, target_var, tab_vars) {
 redistribute_deaths <- function(dt, tab_vars) {
   # Order from lowest typical missingness to highest so conditioning strata
   # are as complete as possible for subsequent steps.
-  seq_order <- c("month", "sex", "county_FIPS", "cod", "age", "race_eth", "nativity")
+  seq_order <- c(
+    "month", "sex", "county_FIPS", "cod", "age",
+    "race_eth", "nativity", ".edu_rev", "edu"
+  )
   vars_to_run <- intersect(seq_order, tab_vars)
   
   total_before <- sum(dt$nDx)

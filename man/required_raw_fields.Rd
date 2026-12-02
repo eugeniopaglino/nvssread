@@ -10,7 +10,9 @@ required_raw_fields(
   geo_filter = "residence",
   race_groups = "detailed",
   has_icd_filter = FALSE,
-  icd_source = "underlying"
+  icd_source = "underlying",
+  edu_adjust = TRUE,
+  edu_min_completeness = 0.8
 )
 }
 \description{

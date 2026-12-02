@@ -1,6 +1,6 @@
 Package: nvssread
 Title: Read, Clean, and Tabulate NVSS Mortality Microdata Files
-Version: 0.2.0
+Version: 0.3.0
 Authors@R: person(
     given = "Eugenio",
     family = "Paglino",
@@ -12,9 +12,11 @@ Description: Flexibly reads fixed-width National Vital Statistics System (NVSS)
     mortality files (1989 onwards), optionally filters deaths by user-specified
     ICD-9 and/or ICD-10 codes (underlying cause or any Record-Axis mention),
     harmonizes demographic, geographic (including optional longitudinal county
-    FIPS crosswalks), and cause-of-death variables, optionally performs
-    sequential proportional redistribution of missing values with hierarchical
-    fallback, and exports annual tabulated CSV files.
+    FIPS crosswalks), educational attainment (including 1989/2003 certificate
+    revisions and Rostron misclassification adjustment), and cause-of-death
+    variables, optionally performs sequential proportional redistribution of
+    missing values with hierarchical fallback, and exports annual tabulated CSV
+    files.
 License: MIT + file LICENSE
 Encoding: UTF-8
 RoxygenNote: 7.3.3

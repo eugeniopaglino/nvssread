@@ -12,6 +12,9 @@ nvss_tabulate(
   age_top = NULL,
   race_type = c("single_multi", "bridged"),
   race_groups = c("detailed", "wbh", "bw"),
+  edu_groups = c("detailed", "ba"),
+  edu_adjust = TRUE,
+  edu_min_completeness = 0.8,
   harmonize_counties = FALSE,
   redistribute = TRUE,
   complete_grid = FALSE,
@@ -32,9 +35,11 @@ nvss_tabulate(
 
 \item{vars}{Character vector of variables to tabulate by. Any subset of:
 \code{"month"}, \code{"state"}, \code{"county"}, \code{"sex"}, \code{"age"},
-\code{"race_eth"}, \code{"nativity"}, \code{"cod"}. \code{"year"} is always
-included. Selecting \code{"county"} automatically includes \code{"state"} and
-adds a 5-digit \code{FIPS_code} column.}
+\code{"race_eth"}, \code{"edu"}, \code{"nativity"}, \code{"cod"}.
+\code{"year"} is always included. Selecting \code{"county"} automatically
+includes \code{"state"} and adds a 5-digit \code{FIPS_code} column.
+Selecting \code{"edu"} automatically restricts the tabulation to decedents
+aged 25 years and older.}
 
 \item{age_type}{Character scalar: \code{"abridged"} (default) or \code{"single"}.}
 
@@ -49,6 +54,36 @@ adds a 5-digit \code{FIPS_code} column.}
 when \code{"race_eth"} is in \code{vars}: \code{"detailed"} (default),
 \code{"wbh"} (NH White, NH Black, Hispanic, NH Other), or \code{"bw"}
 (White, Black, Other including Hispanics).}
+
+\item{edu_groups}{Character scalar controlling educational attainment
+categorization when \code{"edu"} is in \code{vars}: \code{"detailed"}
+(default: \code{"Less than high school"}, \code{"High school graduate"},
+\code{"Some college"}, \code{"College graduate"}) or \code{"ba"}
+(\code{"No BA"}, \code{"BA+"}). Ignored if \code{"edu"} is not in
+\code{vars}.}
+
+\item{edu_adjust}{Logical. If \code{TRUE} (default) and \code{"edu"} is in
+\code{vars}, adjusts death counts for death-certificate education
+misclassification using the sex-specific classification ratios in Rostron
+et al. (2010), Table 4 (\code{\link{nvss_edu_ratios}}). Adjustments are
+always computed at the granular 5-level education x sex x certificate-revision
+level (5-level ratios for 1989 year-based records, 3-level ratios for 2003
+degree-based records), rescaled within each non-education stratum to
+strictly conserve total deaths, and then collapsed to \code{edu_groups}.
+Note that multiplicative reweighting operates on observed non-zero
+categories within each stratum, so very sparse strata containing deaths in
+only a single education level remain unchanged after conservation rescaling.}
+
+\item{edu_min_completeness}{Numeric scalar in \code{[0, 1]} (default
+\code{0.80}). When \code{"edu"} is in \code{vars} and
+\code{edu_min_completeness > 0}, states whose education reporting among
+deaths aged 25+ is below this completeness threshold on a
+place-of-occurrence basis (evaluated prior to any ICD filter, following
+NCHS and Rostron 2010) are automatically excluded with a warning (excluding
+all residents of those states under \code{geo_filter = "residence"} so
+population denominators can be matched cleanly). Excluded state-years are
+attached to the return object as \code{attr(x, "edu_excluded_states")}.
+Set to \code{0} to retain all states.}
 
 \item{harmonize_counties}{Logical. If \code{TRUE}, applies
 \code{\link{nvss_county_crosswalk}} to harmonize county FIPS codes over
@@ -96,15 +131,19 @@ in memory. Defaults to \code{is.null(output_dir)}.}
 \value{
 If \code{return_data = TRUE}, a \code{data.table} combining all
   processed years. Otherwise, invisibly returns a character vector of written
-  CSV file paths.
+  CSV file paths. When \code{"edu"} is included in \code{vars}, a
+  \code{data.table} of any excluded low-completeness state-years is attached
+  as \code{attr(result, "edu_excluded_states")}.
 }
 \description{
 Reads fixed-width NVSS All-County mortality microdata files (1989 onwards),
 filters to US residents (50 states + DC by default), optionally restricts to
 deaths matching a user-specified set of ICD-9 and/or ICD-10 codes (underlying
 cause only or any mention including Record-Axis contributing causes), cleans
-selected demographic, geographic, and cause-of-death variables (ICD-9 for
-1989-1998; ICD-10 for 1999+), optionally harmonizes longitudinal county FIPS
-boundaries, reports missingness, optionally performs sequential proportional
-redistribution of missing values with fallback, and saves one CSV file per year.
+selected demographic, geographic, educational attainment, and cause-of-death
+variables (ICD-9 for 1989-1998; ICD-10 for 1999+), optionally harmonizes
+longitudinal county FIPS boundaries, reports missingness, optionally performs
+sequential proportional redistribution of missing values with fallback and
+Rostron (2010) education misclassification adjustment, and saves one CSV file
+per year.
 }

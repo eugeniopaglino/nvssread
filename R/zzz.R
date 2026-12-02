@@ -4,11 +4,13 @@
 NULL
 
 utils::globalVariables(c(
-  ".", ".D", ".I", ".N", ".age_ord", ".dummy", ".has_ref", ".miss_id",
-  ".nDx_miss", ".nDx_ref", ".w", "FIPS_code", "age", "birth_place",
-  "cod", "county_FIPS", "county_residence", "harmonized_FIPS",
-  "harmonized_county_FIPS", "harmonized_state_FIPS", "month", "nDx",
-  "nativity", "race_eth", "sex", "state_FIPS", "state_abb",
-  "state_occ_FIPS", "state_occurrence", "state_res_FIPS",
-  "state_residence", "ucod", "year"
+  ".", ".D", ".I", ".N", ".adj_sum", ".age_ord", ".dummy", ".edu_ord",
+  ".edu_ratio", ".edu_rev", ".has_ref", ".is_adj", ".miss_id", ".nDx_adj",
+  ".nDx_miss", ".nDx_ref", ".raw_sum", ".w", "FIPS_code", "age",
+  "birth_place", "cod", "county_FIPS", "county_residence", "edu",
+  "edu_level", "harmonized_FIPS", "harmonized_county_FIPS",
+  "harmonized_state_FIPS", "i.ratio", "month", "nDx", "n_known",
+  "n_occ_25plus", "nativity", "pct_complete", "race_eth", "ratio",
+  "scheme", "sex", "state_FIPS", "state_abb", "state_occ_FIPS",
+  "state_occurrence", "state_res_FIPS", "state_residence", "ucod", "year"
 ))
